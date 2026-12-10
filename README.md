@@ -224,10 +224,10 @@ Versions and releases: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 | Name | Version |
 | ---- | ------- |
-| <a name="provider_aws"></a> [aws](#provider\_aws) | 6.73.0 |
-| <a name="provider_github"></a> [github](#provider\_github) | 6.13.0 |
+| <a name="provider_aws"></a> [aws](#provider\_aws) | ~> 6.30 |
+| <a name="provider_github"></a> [github](#provider\_github) | ~> 6.13 |
 | <a name="provider_terraform"></a> [terraform](#provider\_terraform) | n/a |
-| <a name="provider_tls"></a> [tls](#provider\_tls) | 4.4.2 |
+| <a name="provider_tls"></a> [tls](#provider\_tls) | ~> 4.2 |
 
 ### Modules
 
