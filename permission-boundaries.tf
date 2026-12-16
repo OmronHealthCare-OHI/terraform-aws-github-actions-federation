@@ -22,10 +22,13 @@
 # that for the users class.
 #
 # Like the OIDC provider, the policies are account-wide: only the
-# configuration that owns the account's resources creates them
-# (manage_account_resources). Every other one still renders the classes, so
-# the coverage check below holds for its own roles, and reads the policies by
-# name, which fails its plan until the owner has applied.
+# configuration that owns the account creates them (account_ownership owner).
+# A sibling still renders the classes, so the coverage check below holds for
+# its own roles, and reads the policies by name, which fails its plan until the
+# owner has applied. A guest, in an account another repository owns, creates
+# its own, under its own label's names: the owner's boundaries are no class of
+# its, and it may change only these (github-oidc-role-deploy.tf,
+# baseline_boundary_policy_arns).
 
 module "permission_boundary" {
   source   = "./modules/iam-policy-permission-boundary"
@@ -33,7 +36,7 @@ module "permission_boundary" {
 
   context       = var.label_context
   name          = each.key
-  create_policy = var.manage_account_resources
+  create_policy = local.owns_boundary_policies
 
   allow_all                 = each.value.allow_all
   allowed_actions           = each.value.allowed_actions
@@ -60,6 +63,10 @@ module "permission_boundary" {
 locals {
   boundaries_enabled = length(var.permission_boundaries) > 0
 
+  # The owner and a guest create the boundary policies; a sibling reads the
+  # owner's.
+  owns_boundary_policies = var.account_ownership != "sibling"
+
   # The baseline repository: exactly one per account (the caller's
   # precondition), with a single deploy role keyed by its name (variables.tf).
   # Empty, not an error, while that doesn't hold, so the precondition is the
@@ -67,7 +74,7 @@ locals {
   baseline_repository = length(local.baseline_repositories) == 1 ? local.baseline_repositories[0] : ""
 
   class_boundary_arns = (
-    var.manage_account_resources
+    local.owns_boundary_policies
     ? { for class, boundary in module.permission_boundary : class => boundary.policy_arn }
     : { for class, policy in data.aws_iam_policy.class_boundary : class => policy.arn }
   )
@@ -84,10 +91,10 @@ locals {
   # below keeps other repositories' roles out of it.
   baseline_deploy_role_arns = (
     var.stage == null
-    ? ["${local.account_arn_prefix}:role/${var.cicd_roles_path}/${var.github_oidc_path}/${local.baseline_repository}-deploy"]
+    ? ["${local.account_arn_prefix}:role${local.cicd_roles_iam_path}${local.baseline_repository}-deploy"]
     : [
-      "${local.account_arn_prefix}:role/${var.cicd_roles_path}/${var.github_oidc_path}/${local.baseline_repository}-deploy",
-      "${local.account_arn_prefix}:role/${var.cicd_roles_path}/${var.github_oidc_path}/${local.baseline_repository}-*-deploy",
+      "${local.account_arn_prefix}:role${local.cicd_roles_iam_path}${local.baseline_repository}-deploy",
+      "${local.account_arn_prefix}:role${local.cicd_roles_iam_path}${local.baseline_repository}-*-deploy",
     ]
   )
 
@@ -98,13 +105,13 @@ locals {
   # The baseline boundary the baseline's deploy role carries: created here, or
   # read from the owner.
   baseline_boundary_policy_arn = !local.boundaries_enabled ? null : (
-    var.manage_account_resources
+    local.owns_boundary_policies
     ? aws_iam_policy.baseline_boundary[0].arn
     : data.aws_iam_policy.baseline_boundary[0].arn
   )
 }
 
-# Without manage_account_resources: the owner's policies, read by the names
+# A sibling: the owner's policies, read by the names
 # both configurations build. A missing one fails the plan, before any role
 # would be created with a boundary that doesn't exist.
 #
@@ -116,14 +123,14 @@ locals {
 # applies. Compared as decoded JSON, so key order and whitespace don't count.
 # The baseline's own boundary is compared the same way, below.
 data "aws_iam_policy" "class_boundary" {
-  for_each = var.manage_account_resources ? toset([]) : toset(keys(var.permission_boundaries))
+  for_each = local.owns_boundary_policies ? toset([]) : toset(keys(var.permission_boundaries))
 
   arn = "${local.account_arn_prefix}:policy${module.permission_boundary[each.key].policy_path}${module.permission_boundary[each.key].policy_name}"
 
   lifecycle {
     postcondition {
       condition     = jsondecode(self.policy) == jsondecode(module.permission_boundary[each.key].policy_document_json)
-      error_message = "The ${each.key} permission-boundary class in account ${var.account_id} differs from the one this workspace renders, so the coverage check doesn't hold for the policy the roles would carry. Apply the class change on the account's owner workspace (manage_account_resources = true) first."
+      error_message = "The ${each.key} permission-boundary class in account ${var.account_id} differs from the one this workspace renders, so the coverage check doesn't hold for the policy the roles would carry. Apply the class change on the account's owner workspace (account_ownership owner) first."
     }
   }
 }
@@ -140,14 +147,14 @@ data "aws_iam_policy" "class_boundary" {
 # on the owner first. Inputs that may differ per workspace, such as stage's
 # value, the other consumers and repository_settings_owner, don't reach it.
 data "aws_iam_policy" "baseline_boundary" {
-  count = !var.manage_account_resources && local.boundaries_enabled ? 1 : 0
+  count = !local.owns_boundary_policies && local.boundaries_enabled ? 1 : 0
 
   arn = local.baseline_boundary_arn
 
   lifecycle {
     postcondition {
       condition     = jsondecode(self.policy) == jsondecode(data.aws_iam_policy_document.baseline_boundary[0].json)
-      error_message = "The owner's ${local.baseline_boundary_name} in account ${var.account_id} differs from the one this workspace renders, so this workspace's ${local.baseline_repository} deploy role would carry a boundary that doesn't fit it. Pass the inputs it is rendered from the same way in every workspace of the account: ${local.baseline_repository}'s services and manages_github, github_app_key_arns, state_role_arn, workspace_provisioner_role_arn, label_context, cicd_roles_path, github_oidc_path, and stage set or unset. Then apply the change on the owner workspace (manage_account_resources = true) first."
+      error_message = "The owner's ${local.baseline_boundary_name} in account ${var.account_id} differs from the one this workspace renders, so this workspace's ${local.baseline_repository} deploy role would carry a boundary that doesn't fit it. Pass the inputs it is rendered from the same way in every workspace of the account: ${local.baseline_repository}'s services and manages_github, github_app_key_arns, state_role_arn, workspace_provisioner_role_arn, label_context, cicd_roles_path, github_oidc_path, and stage set or unset. Then apply the change on the owner workspace (account_ownership owner) first."
     }
   }
 }
@@ -161,8 +168,7 @@ data "aws_iam_policy" "baseline_boundary" {
 # give infra-dev-deploy). A consumer role under the deny is one the baseline
 # can no longer bound. Ignoring case, as IAM role names do.
 #
-# And the deny must be there: a workspace without manage_account_resources
-# carries the owner's baseline boundary, which has the pattern only if the
+# And the deny must be there: a sibling workspace carries the owner's baseline boundary, which has the pattern only if the
 # owner set a stage too. Without it, this stage's baseline deploy role isn't
 # named by denyChangingOwnBoundary, and since both its policy and the
 # boundary allow PutRolePermissionsBoundary on /cicd/gha/* with the deploy or
@@ -234,10 +240,18 @@ resource "terraform_data" "stage_baseline_prefix" {
 # can also widen. Closing that would take role and trust provisioning away from
 # it. Its gate is who can release and approve its deploy: the reviewers of its
 # GitHub Environment (decided on PR #56, 2026-11-09).
+#
+# A guest is the exception to that last point, for the account owner's
+# identity. In an account another repository owns (account_ownership guest,
+# the management account), the Allows name only the guest's own path and
+# class policies, and the provider not at all, so neither its identity policy,
+# which it can rewrite, nor this boundary, which it can't, reaches the owner's
+# pipeline roles, their trust, the owner's boundaries or the provider. There
+# this boundary holds against a hostile apply too, not only mistakes.
 
 data "aws_iam_policy_document" "baseline_boundary" {
-  # Rendered without manage_account_resources too, to compare with the
-  # owner's (data.aws_iam_policy.baseline_boundary).
+  # Rendered by a sibling too, to compare with the owner's
+  # (data.aws_iam_policy.baseline_boundary).
   count = local.boundaries_enabled ? 1 : 0
 
   #checkov:skip=CKV_AWS_107: A boundary caps; it grants nothing. The App-key read is on the one apply secret.
@@ -278,11 +292,16 @@ data "aws_iam_policy_document" "baseline_boundary" {
     }
   }
 
-  statement {
-    sid       = "manageGithubOidcProvider"
-    effect    = "Allow"
-    actions   = local.iam_oidc_provider_write_actions
-    resources = [local.oidc_provider_arn]
+  # Not as a guest: the provider is the account owner's.
+  dynamic "statement" {
+    for_each = local.baseline_manages_github_oidc_provider ? [1] : []
+
+    content {
+      sid       = "manageGithubOidcProvider"
+      effect    = "Allow"
+      actions   = local.iam_oidc_provider_write_actions
+      resources = [local.oidc_provider_arn]
+    }
   }
 
   statement {
@@ -314,7 +333,7 @@ data "aws_iam_policy_document" "baseline_boundary" {
     sid       = "manageBoundaryPolicies"
     effect    = "Allow"
     actions   = local.iam_policy_write_actions
-    resources = [local.boundary_policies_arn]
+    resources = local.baseline_boundary_policy_arns
   }
 
   dynamic "statement" {
@@ -405,7 +424,7 @@ module "baseline_boundary_label" {
 }
 
 resource "aws_iam_policy" "baseline_boundary" {
-  count = var.manage_account_resources && local.boundaries_enabled ? 1 : 0
+  count = local.owns_boundary_policies && local.boundaries_enabled ? 1 : 0
 
   name        = local.baseline_boundary_name
   path        = "/boundaries/"

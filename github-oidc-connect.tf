@@ -9,9 +9,9 @@
 # Luscii/vitals-workload-infrastructure. ignore_changes keeps GitHub's leaf
 # certificate rotations out of the plan.
 #
-# Only the configuration that owns the account's resources creates it
-# (manage_account_resources); every other one reads it, at the fixed ARN a
-# GitHub provider has in any account, and checks its audience.
+# Only the configuration that owns the account creates it (account_ownership
+# owner); a sibling or a guest reads it, at the fixed ARN a GitHub provider has
+# in any account, and checks its audience.
 
 module "github_oidc_label" {
   source = "github.com/OmronHealthCare-OHI/terraform-null-label?ref=1.0.0"
@@ -21,13 +21,13 @@ module "github_oidc_label" {
 }
 
 data "tls_certificate" "github" {
-  count = var.manage_account_resources ? 1 : 0
+  count = local.owns_github_oidc_provider ? 1 : 0
 
   url = "https://token.actions.githubusercontent.com/.well-known/openid-configuration"
 }
 
 resource "aws_iam_openid_connect_provider" "github" {
-  count = var.manage_account_resources ? 1 : 0
+  count = local.owns_github_oidc_provider ? 1 : 0
 
   url             = "https://token.actions.githubusercontent.com"
   client_id_list  = ["sts.amazonaws.com"]
@@ -40,7 +40,7 @@ resource "aws_iam_openid_connect_provider" "github" {
   }
 }
 
-# A single instance before manage_account_resources: existing state moves
+# A single instance before the provider could be read instead: existing state moves
 # without replacing the provider every role trusts.
 moved {
   from = aws_iam_openid_connect_provider.github
@@ -51,7 +51,7 @@ moved {
 # only, so a provider without it would accept none of their tokens: an apply
 # that succeeds and a first login that fails.
 data "aws_iam_openid_connect_provider" "github" {
-  count = var.manage_account_resources ? 0 : 1
+  count = local.owns_github_oidc_provider ? 0 : 1
 
   arn = local.oidc_provider_arn
 
@@ -64,8 +64,10 @@ data "aws_iam_openid_connect_provider" "github" {
 }
 
 locals {
+  owns_github_oidc_provider = var.account_ownership == "owner"
+
   github_oidc_provider_arn = (
-    var.manage_account_resources
+    local.owns_github_oidc_provider
     ? aws_iam_openid_connect_provider.github[0].arn
     : data.aws_iam_openid_connect_provider.github[0].arn
   )

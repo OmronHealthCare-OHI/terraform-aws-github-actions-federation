@@ -70,8 +70,8 @@ module "github_actions_federation" {
   account_id    = data.aws_caller_identity.current.account_id
   label_context = module.label.context
 
-  stage                    = var.stage
-  manage_account_resources = var.stage == "dev"
+  stage             = var.stage
+  account_ownership = var.stage == "dev" ? "owner" : "sibling"
 
   # Every workspace of the configuration sees every workspace's consumers, so
   # the settings owner can build the repository-level settings from all of
