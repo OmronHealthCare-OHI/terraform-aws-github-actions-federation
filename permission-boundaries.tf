@@ -54,8 +54,10 @@ module "permission_boundary" {
 #   the baseline repository's deploy   its own <repo>-baseline (below)
 #   role
 #
-# and every role a consumer creates is born with the service class
-# (github-oidc-role-deploy.tf, iamCreateOwnedRole).
+# every role a consumer creates is born with the service class
+# (github-oidc-role-deploy.tf, iamCreateOwnedRole), and every role the
+# baseline creates for people at /people/ with the users class
+# (iamCreateAndBoundPeopleRoles).
 
 locals {
   boundaries_enabled = length(var.permission_boundaries) > 0
@@ -208,14 +210,17 @@ resource "terraform_data" "stage_baseline_prefix" {
 #     own services, if any; the GitHub OIDC provider; the pipeline roles at
 #     /cicd/gha/, created and given a boundary (never removed) only with the
 #     deploy or read class; the boundary policies
-#     at /boundaries/; the apply App's key, if it manages GitHub; and the hop
+#     at /boundaries/; the roles people use at /people/ and their managed
+#     policies, created and given a boundary only with the users class; the
+#     apply App's key, if it manages GitHub; and the hop
 #     to the state role and the workspace provisioner. Not the IAM writes on
 #     /services/<repo>/ that its policy carries like every consumer's: it has
 #     no service roles. A service that needs one adds them here, by admin
 #     apply.
 #   - Deny, narrowly: writing this boundary policy, attaching or removing a
-#     boundary on its own role, removing the boundary from any pipeline role,
-#     and sts:AssumeRole on anything but the roles it hops to. The AssumeRole
+#     boundary on its own role, removing the boundary from any pipeline role
+#     or people role, and sts:AssumeRole on anything but the roles it hops to
+#     (people roles included). The AssumeRole
 #     deny is explicit, not only left out of the Allow: a trust policy that
 #     names a role's session isn't limited by a boundary's implicit deny, and
 #     this role writes trust policies.
@@ -242,8 +247,8 @@ data "aws_iam_policy_document" "baseline_boundary" {
 
   #checkov:skip=CKV_AWS_107: A boundary caps; it grants nothing. The App-key read is on the one apply secret.
   #checkov:skip=CKV_AWS_108: A boundary caps; it grants nothing. Reads are IAM's and the one apply secret.
-  #checkov:skip=CKV_AWS_109: A boundary caps; it grants nothing. Permissions management is on /cicd/gha/ and /boundaries/ only, its job.
-  #checkov:skip=CKV_AWS_111: A boundary caps; it grants nothing. Writes are on the OIDC provider, /cicd/gha/ and /boundaries/ only.
+  #checkov:skip=CKV_AWS_109: A boundary caps; it grants nothing. Permissions management is on /cicd/gha/, /people/ and /boundaries/ only, its job.
+  #checkov:skip=CKV_AWS_111: A boundary caps; it grants nothing. Writes are on the OIDC provider, /cicd/gha/, /people/ and /boundaries/ only.
   #checkov:skip=CKV_AWS_356: IAM reads and service-linked-role creation can't be resource-scoped; everything else is.
 
   statement {
@@ -310,6 +315,36 @@ data "aws_iam_policy_document" "baseline_boundary" {
     }
   }
 
+  # The roles people use: written, and their managed policies, but never
+  # passed to a service. Created, or given a boundary, only with the users
+  # class, as the deploy role's own iamCreateAndBoundPeopleRoles says.
+  statement {
+    sid       = "managePeopleRoles"
+    effect    = "Allow"
+    actions   = local.iam_role_write_actions
+    resources = [local.people_roles_arn]
+  }
+
+  statement {
+    sid       = "managePeoplePolicies"
+    effect    = "Allow"
+    actions   = local.iam_policy_write_actions
+    resources = [local.people_policies_arn]
+  }
+
+  statement {
+    sid       = "createAndBoundPeopleRoles"
+    effect    = "Allow"
+    actions   = ["iam:CreateRole", "iam:PutRolePermissionsBoundary"]
+    resources = [local.people_roles_arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PermissionsBoundary"
+      values   = [local.class_boundary_arns["users"]]
+    }
+  }
+
   statement {
     sid       = "manageBoundaryPolicies"
     effect    = "Allow"
@@ -371,6 +406,13 @@ data "aws_iam_policy_document" "baseline_boundary" {
     effect    = "Deny"
     actions   = ["iam:DeleteRolePermissionsBoundary"]
     resources = [local.cicd_roles_arn]
+  }
+
+  statement {
+    sid       = "denyRemovingPeopleBoundaries"
+    effect    = "Deny"
+    actions   = ["iam:DeleteRolePermissionsBoundary"]
+    resources = [local.people_roles_arn]
   }
 
   # NotResource needs at least one ARN: with none known, every AssumeRole.
