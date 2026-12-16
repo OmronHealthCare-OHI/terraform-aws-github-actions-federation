@@ -570,6 +570,93 @@ run "environments_are_managed_as_set_by_hand" {
   }
 }
 
+# A single-Environment consumer may drop the reviewers too: connect-one-workload's
+# baseline repository in its dev, qa and stg workspaces, which share an account
+# per region (hence the stage). Moving it to environments would rename its
+# deploy role, the one it applies as; requires_approval at the consumer level
+# changes only the Environment.
+run "a_single_environment_consumer_may_drop_the_reviewers" {
+  command = plan
+
+  variables {
+    stage = "dev"
+    github_oidc_consumers = {
+      cicd = {
+        "shared-workload" = {
+          manages_account_baseline = true
+          services                 = []
+          workspaces               = ["cicd"]
+          manages_github           = true
+          requires_approval        = false
+        }
+        "shared-cicd-infrastructure" = {
+          services          = ["s3", "kms", "secretsmanager"]
+          requires_approval = true
+        }
+        "shared-terraform-registry" = {
+          services     = ["apigateway", "dynamodb", "events", "lambda", "logs", "s3", "ssm", "states"]
+          environments = { test = { requires_approval = false }, production = {} }
+          workspaces   = ["test", "production"]
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      length(github_repository_environment.consumer["shared-workload"].reviewers) == 0
+      && !github_repository_environment.consumer["shared-workload"].prevent_self_review
+      && github_repository_environment.consumer["shared-workload"].environment == "cicd"
+      && github_repository_environment.consumer["shared-workload"].deployment_branch_policy[0].custom_branch_policies
+      && github_repository_environment_deployment_policy.main["shared-workload"].branch_pattern == "main"
+    )
+    error_message = "With requires_approval = false, the single Environment has no reviewers and no self-review rule, and still admits only main."
+  }
+
+  assert {
+    condition = (
+      aws_iam_role.cicd_deploy["shared-workload"].name == "shared-workload-dev-deploy"
+      && one(flatten([
+        for c in data.aws_iam_policy_document.cicd_deploy_assume_role["shared-workload"].statement[0].condition :
+        tolist(c.values) if c.variable == "token.actions.githubusercontent.com:sub"
+      ])) == "repo:OmronHealthCare-OHI@20930349/shared-workload@1361553613:environment:cicd"
+    )
+    error_message = "Dropping the reviewers keeps the deploy role's key, its name <repo>-<stage>-deploy and its trusted subject: no rename, no replacement."
+  }
+
+  assert {
+    condition = alltrue([
+      for key in ["shared-cicd-infrastructure", "shared-terraform-registry:production"] :
+      github_repository_environment.consumer[key].prevent_self_review
+      && toset(github_repository_environment.consumer[key].reviewers[0].teams) == toset([tonumber(data.github_team.reviewers["cloud-foundations-in-connect-one-app"].id)])
+    ])
+    error_message = "Every other Environment keeps the reviewer team: an explicit requires_approval = true is the default, and one consumer's setting reaches no other."
+  }
+}
+
+run "requires_approval_beside_environments_is_rejected" {
+  command = plan
+
+  variables {
+    github_oidc_consumers = {
+      cicd = {
+        "shared-workload" = {
+          manages_account_baseline = true
+          services                 = []
+          manages_github           = true
+        }
+        "shared-terraform-registry" = {
+          services          = ["s3"]
+          environments      = { test = { requires_approval = false }, production = {} }
+          requires_approval = false
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.github_oidc_consumers]
+}
+
 run "a_reviewer_team_name_instead_of_its_slug_is_rejected" {
   command = plan
 

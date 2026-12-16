@@ -233,7 +233,10 @@ resource "terraform_data" "stage_baseline_prefix" {
 # it writes, and from there act within the class that role carries, which it
 # can also widen. Closing that would take role and trust provisioning away from
 # it. Its gate is who can release and approve its deploy: the reviewers of its
-# GitHub Environment (decided on PR #56, 2026-11-09).
+# GitHub Environment (decided on PR #56, 2026-11-09). A stage whose consumer
+# sets requires_approval = false has no reviewers, so there the gate is the
+# review that merges into main, and who may publish a release: meant for test
+# stages, never an account that holds production.
 
 data "aws_iam_policy_document" "baseline_boundary" {
   # Rendered without manage_account_resources too, to compare with the
