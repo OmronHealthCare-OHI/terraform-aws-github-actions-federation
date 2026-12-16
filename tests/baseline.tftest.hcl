@@ -2736,6 +2736,40 @@ run "classes_without_users_are_rejected" {
   expect_failures = [var.permission_boundaries]
 }
 
+# The pipeline's grants on /<cicd_roles_path>/<github_oidc_path>/* would match
+# the roles people use if the pipeline roles sat under /people/, so the
+# pipeline could create them with its own class instead of users. The same
+# goes for /services/, and for a casing variant of either.
+run "cicd_roles_path_people_is_rejected" {
+  command = plan
+
+  variables {
+    cicd_roles_path = "people"
+  }
+
+  expect_failures = [var.cicd_roles_path]
+}
+
+run "cicd_roles_path_services_is_rejected" {
+  command = plan
+
+  variables {
+    cicd_roles_path = "services"
+  }
+
+  expect_failures = [var.cicd_roles_path]
+}
+
+run "cicd_roles_path_people_in_another_case_is_rejected" {
+  command = plan
+
+  variables {
+    cicd_roles_path = "People"
+  }
+
+  expect_failures = [var.cicd_roles_path]
+}
+
 # Without the state roles or the provisioner known, the baseline may assume
 # nothing at all.
 run "without_assumable_roles_the_baseline_assumes_none" {

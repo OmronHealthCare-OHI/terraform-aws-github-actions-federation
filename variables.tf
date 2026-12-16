@@ -85,13 +85,24 @@ variable "github_organization" {
 }
 
 variable "cicd_roles_path" {
-  description = "Top-level IAM path segment (no slashes) for pipeline-owned roles. Composed with github_oidc_path into the roles' path: \"cicd\" + \"gha\" gives /cicd/gha/. The path is the key of the permission-boundary taxonomy (CLF-54): pipeline roles here carry the deploy or read class (permission-boundaries.tf)."
+  description = "Top-level IAM path segment (no slashes) for pipeline-owned roles. Composed with github_oidc_path into the roles' path: \"cicd\" + \"gha\" gives /cicd/gha/. The path is the key of the permission-boundary taxonomy (CLF-54): pipeline roles here carry the deploy or read class (permission-boundaries.tf). It can't be people or services, the paths of the roles people use and of the consumers' service roles."
   type        = string
   default     = "cicd"
 
   validation {
     condition     = can(regex("^[A-Za-z0-9_-]+$", var.cicd_roles_path))
     error_message = "cicd_roles_path is a single path segment: letters, digits, _ and - only, no slashes."
+  }
+
+  # The pipeline's own grants are written on /<cicd_roles_path>/<github_oidc_path>/*.
+  # On "people" that pattern would also match the roles people use, so the
+  # pipeline could create or re-bound them with its own class instead of users;
+  # on "services" it would match a consumer's /services/<repo>/ when
+  # github_oidc_path names that repository. Compared lowercased so a casing
+  # variant can't slip a near-copy of either path past the check.
+  validation {
+    condition     = !contains(["people", "services"], lower(var.cicd_roles_path))
+    error_message = "cicd_roles_path can't be people or services: those top-level paths hold the roles people use and the consumers' service roles, and the pipeline's grants on /<cicd_roles_path>/<github_oidc_path>/* would reach into them."
   }
 }
 
