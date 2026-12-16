@@ -133,6 +133,7 @@ variables {
     deploy  = { allow_all = true, permit_policy_mutation = true }
     read    = { allow_all = true }
     service = { allowed_actions = ["s3:GetObject"] }
+    users   = { allow_all = true, denied_actions = ["iam:PassRole"] }
   }
 
   # shared-workload's account label: omron-shared-cicd.
@@ -1198,14 +1199,18 @@ run "every_read_role_is_denied_parameter_and_object_reads_outside_its_own" {
     error_message = "No read-role deny may name s3:GetObjectLockConfiguration or the object metadata reads, directly or by a wildcard: a plan refreshes them."
   }
 
+  # The property is the state hop: no deny may reach the read-only state role.
+  # The one sts: deny a read role carries is denyAssumingPeopleRoles, on the
+  # people roles' path only, which the state role is never on.
   assert {
     condition = alltrue([
       for repo in keys(local.consumers) : alltrue([
         for s in data.aws_iam_policy_document.cicd_read_permissions[repo].statement :
-        !anytrue([for a in s.actions : startswith(a, "sts:")]) if s.effect == "Deny"
+        s.sid == "denyAssumingPeopleRoles" && toset(s.resources) == toset(["arn:aws:iam::123456789012:role/people/*"])
+        if s.effect == "Deny" && anytrue([for a in s.actions : startswith(a, "sts:")])
       ])
     ]) && length(data.aws_iam_policy_document.cicd_assume_read_state) == 1 && length(aws_iam_role_policy.cicd_read_assume_state_access) == length(local.consumers)
-    error_message = "No read-role deny touches sts:, and every read role may still assume the read-only state role, through which terraform_remote_state reads other configurations' outputs."
+    error_message = "No read-role deny touches sts: beyond the people roles at /people/, and every read role may still assume the read-only state role, through which terraform_remote_state reads other configurations' outputs."
   }
 }
 
@@ -2293,6 +2298,7 @@ run "a_class_without_the_state_hop_is_rejected" {
       deploy  = { allow_all = true, denied_actions = ["sts:AssumeRole"] }
       read    = { allow_all = true }
       service = { allowed_actions = ["s3:GetObject"] }
+      users   = { allow_all = true, denied_actions = ["iam:PassRole"] }
     }
   }
 
@@ -2309,6 +2315,7 @@ run "a_partial_deny_is_not_a_gap" {
       deploy  = { allow_all = true, permit_policy_mutation = true, denied_actions = ["s3:DeleteBucket"] }
       read    = { allow_all = true }
       service = { allowed_actions = ["s3:GetObject"] }
+      users   = { allow_all = true, denied_actions = ["iam:PassRole"] }
     }
   }
 
@@ -2328,6 +2335,7 @@ run "a_deploy_class_without_policy_mutation_is_rejected" {
       deploy  = { allow_all = true }
       read    = { allow_all = true }
       service = { allowed_actions = ["s3:GetObject"] }
+      users   = { allow_all = true, denied_actions = ["iam:PassRole"] }
     }
   }
 
@@ -2359,6 +2367,7 @@ run "a_service_the_deploy_class_lacks_is_rejected" {
       }
       read    = { allow_all = true }
       service = { allowed_actions = ["s3:GetObject"] }
+      users   = { allow_all = true, denied_actions = ["iam:PassRole"] }
     }
   }
 
@@ -2388,6 +2397,7 @@ run "a_service_the_read_class_reads_only_partly_is_rejected" {
         ]
       }
       service = { allowed_actions = ["s3:GetObject"] }
+      users   = { allow_all = true, denied_actions = ["iam:PassRole"] }
     }
   }
 
@@ -2513,9 +2523,9 @@ run "with_classes_every_role_carries_its_boundary" {
       ]) == 1 && alltrue([
       for s in data.aws_iam_policy_document.baseline_boundary[0].statement :
       !contains(s.actions, "iam:CreateRole") && !contains(s.actions, "iam:PutRolePermissionsBoundary")
-      if s.effect == "Allow" && s.actions != null && s.sid != "createAndBoundCicdRoles"
+      if s.effect == "Allow" && s.actions != null && !contains(["createAndBoundCicdRoles", "createAndBoundPeopleRoles"], s.sid)
     ])
-    error_message = "The baseline boundary allows creating a pipeline role, or attaching its boundary, only with the deploy or read class, in createAndBoundCicdRoles alone."
+    error_message = "The baseline boundary allows creating a pipeline role, or attaching its boundary, only with the deploy or read class, in createAndBoundCicdRoles alone (people roles: createAndBoundPeopleRoles, tested below)."
   }
 
   # The baseline's own boundary: its job, and the four narrow denies.
@@ -2526,6 +2536,9 @@ run "with_classes_every_role_carries_its_boundary" {
       "manageGithubOidcProvider",
       "manageCicdRoles",
       "createAndBoundCicdRoles",
+      "managePeopleRoles",
+      "managePeoplePolicies",
+      "createAndBoundPeopleRoles",
       "manageBoundaryPolicies",
       "readApplyGithubAppKey",
       "decryptApplyGithubAppKey",
@@ -2533,9 +2546,10 @@ run "with_classes_every_role_carries_its_boundary" {
       "denyWritingThisBoundary",
       "denyChangingOwnBoundary",
       "denyRemovingPipelineBoundaries",
+      "denyRemovingPeopleBoundaries",
       "denyAssumingAnyRoleButStateAndProvisioner",
     ])
-    error_message = "The baseline boundary allows its job (no service writes: the fixture's baseline lists none) and carries the four narrow denies."
+    error_message = "The baseline boundary allows its job (no service writes: the fixture's baseline lists none; the people roles at /people/) and carries the five narrow denies."
   }
 
   # Removing a boundary from a pipeline role is no pipeline role's to do: the
@@ -2578,6 +2592,150 @@ run "with_classes_every_role_carries_its_boundary" {
   }
 }
 
+# --- The roles people use, at /people/ ------------------------------------
+#
+# Only the baseline writes them, always with the users class, never passes them
+# to a service, and no pipeline role may assume one. The default classes carry
+# users; its ARN is the override above.
+
+run "the_baseline_manages_the_roles_people_use" {
+  command = plan
+
+  assert {
+    condition = length([
+      for s in data.aws_iam_policy_document.cicd_deploy_permissions["shared-workload"].statement : s
+      if s.sid == "iamManagePeopleRoles" && s.effect == "Allow"
+      && toset(s.actions) == toset(["iam:DeleteRole", "iam:UpdateRole", "iam:UpdateRoleDescription", "iam:UpdateAssumeRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:TagRole", "iam:UntagRole"])
+      && toset(s.resources) == toset(["arn:aws:iam::123456789012:role/people/*"])
+      ]) == 1 && length([
+      for s in data.aws_iam_policy_document.cicd_deploy_permissions["shared-workload"].statement : s
+      if s.sid == "iamManagePeoplePolicies" && s.effect == "Allow"
+      && toset(s.actions) == toset(["iam:CreatePolicy", "iam:DeletePolicy", "iam:CreatePolicyVersion", "iam:DeletePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:TagPolicy", "iam:UntagPolicy"])
+      && toset(s.resources) == toset(["arn:aws:iam::123456789012:policy/people/*"])
+    ]) == 1
+    error_message = "The baseline's deploy role manages the roles at /people/ and their managed policies at policy/people/."
+  }
+
+  assert {
+    condition = length([
+      for s in data.aws_iam_policy_document.cicd_deploy_permissions["shared-workload"].statement : s
+      if s.sid == "iamCreateAndBoundPeopleRoles" && s.effect == "Allow"
+      && toset(s.actions) == toset(["iam:CreateRole", "iam:PutRolePermissionsBoundary"])
+      && toset(s.resources) == toset(["arn:aws:iam::123456789012:role/people/*"])
+      && length(s.condition) == 1
+      && alltrue([
+        for c in s.condition :
+        c.test == "StringEquals" && c.variable == "iam:PermissionsBoundary" && toset(c.values) == toset(["arn:aws:iam::123456789012:policy/boundaries/omron-shared-users"])
+      ])
+    ]) == 1
+    error_message = "The baseline's deploy role may create a role at /people/, or attach its boundary, only with the users class."
+  }
+
+  # Nothing else on the path: no iam:PassRole (no service runs as a person's
+  # role), no instance profiles, and no other statement that names it.
+  # denySelfModify is left out: its resource is the role's own ARN, unknown
+  # at plan, and always at /cicd/gha/.
+  assert {
+    condition = alltrue(flatten([
+      for key, doc in data.aws_iam_policy_document.cicd_deploy_permissions : [
+        for s in [for x in doc.statement : x if x.sid != "denySelfModify"] :
+        contains(["iamManagePeopleRoles", "iamManagePeoplePolicies", "iamCreateAndBoundPeopleRoles", "denyAssumingPeopleRoles"], s.sid)
+        && !contains(s.actions, "iam:PassRole")
+        && length([for a in s.actions : a if strcontains(a, "InstanceProfile")]) == 0
+        if s.resources != null && anytrue([for r in s.resources : strcontains(r, ":role/people/") || strcontains(r, ":policy/people/")])
+      ]
+    ]))
+    error_message = "Only the people statements name /people/, and none of them grants iam:PassRole or an instance-profile action there."
+  }
+
+  assert {
+    condition = alltrue([
+      for key, doc in data.aws_iam_policy_document.cicd_deploy_permissions : length([
+        for s in doc.statement : s
+        if contains(["iamManagePeopleRoles", "iamManagePeoplePolicies", "iamCreateAndBoundPeopleRoles"], s.sid)
+      ]) == 0
+      if key != "shared-workload"
+    ])
+    error_message = "Only the baseline repository's deploy role may write the roles at /people/."
+  }
+
+  # Every pipeline role, the baseline's and every read role included: a trust
+  # that names a role admits it in the same account without an identity
+  # Allow, so the deny is explicit.
+  assert {
+    condition = alltrue(concat(
+      [
+        for key, doc in data.aws_iam_policy_document.cicd_deploy_permissions : length([
+          for s in doc.statement : s
+          if s.sid == "denyAssumingPeopleRoles" && s.effect == "Deny"
+          && toset(s.actions) == toset(["sts:AssumeRole"])
+          && toset(s.resources) == toset(["arn:aws:iam::123456789012:role/people/*"])
+        ]) == 1
+      ],
+      [
+        for repo, doc in data.aws_iam_policy_document.cicd_read_permissions : length([
+          for s in doc.statement : s
+          if s.sid == "denyAssumingPeopleRoles" && s.effect == "Deny"
+          && toset(s.actions) == toset(["sts:AssumeRole"])
+          && toset(s.resources) == toset(["arn:aws:iam::123456789012:role/people/*"])
+        ]) == 1
+      ],
+    ))
+    error_message = "Every deploy and read role is denied sts:AssumeRole on the roles at /people/, on that path only."
+  }
+
+  # The baseline's boundary says the same, because the pipeline rewrites its
+  # own policy, and denies taking the users class off a people role.
+  assert {
+    condition = length([
+      for s in data.aws_iam_policy_document.baseline_boundary[0].statement : s
+      if s.sid == "createAndBoundPeopleRoles" && s.effect == "Allow"
+      && toset(s.actions) == toset(["iam:CreateRole", "iam:PutRolePermissionsBoundary"])
+      && toset(s.resources) == toset(["arn:aws:iam::123456789012:role/people/*"])
+      && length(s.condition) == 1
+      && alltrue([
+        for c in s.condition :
+        c.test == "StringEquals" && c.variable == "iam:PermissionsBoundary" && toset(c.values) == toset(["arn:aws:iam::123456789012:policy/boundaries/omron-shared-users"])
+      ])
+      ]) == 1 && length([
+      for s in data.aws_iam_policy_document.baseline_boundary[0].statement : s
+      if s.sid == "denyRemovingPeopleBoundaries" && s.effect == "Deny"
+      && toset(s.actions) == toset(["iam:DeleteRolePermissionsBoundary"])
+      && toset(s.resources) == toset(["arn:aws:iam::123456789012:role/people/*"])
+      ]) == 1 && length([
+      for s in data.aws_iam_policy_document.baseline_boundary[0].statement : s
+      if contains(["managePeopleRoles", "managePeoplePolicies"], s.sid) && s.effect == "Allow"
+      && !contains(s.actions, "iam:PassRole")
+      && anytrue([for r in s.resources : strcontains(r, ":role/people/") || strcontains(r, ":policy/people/")])
+    ]) == 2
+    error_message = "The baseline boundary allows writing the roles at /people/ and their policies, creating or bounding them only with the users class, and denies removing their boundary."
+  }
+
+  # The baseline's own hop list never reaches a people role.
+  assert {
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.baseline_boundary[0].statement : [
+        for r in coalesce(s.not_resources, []) : !strcontains(r, ":role/people/")
+      ] if s.sid == "denyAssumingAnyRoleButStateAndProvisioner"
+    ]))
+    error_message = "The baseline boundary's AssumeRole exceptions never include a role at /people/."
+  }
+}
+
+run "classes_without_users_are_rejected" {
+  command = plan
+
+  variables {
+    permission_boundaries = {
+      deploy  = { allow_all = true, permit_policy_mutation = true }
+      read    = { allow_all = true }
+      service = { allowed_actions = ["s3:GetObject"] }
+    }
+  }
+
+  expect_failures = [var.permission_boundaries]
+}
+
 # Without the state roles or the provisioner known, the baseline may assume
 # nothing at all.
 run "without_assumable_roles_the_baseline_assumes_none" {
@@ -2590,6 +2748,7 @@ run "without_assumable_roles_the_baseline_assumes_none" {
       deploy  = { allow_all = true, permit_policy_mutation = true }
       read    = { allow_all = true }
       service = { allowed_actions = ["s3:GetObject"] }
+      users   = { allow_all = true, denied_actions = ["iam:PassRole"] }
     }
   }
 

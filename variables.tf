@@ -162,8 +162,10 @@ variable "github_oidc_consumers" {
       manages_account_baseline  Exactly one repository per account: the one
                                 whose deploy role applies this configuration.
                                 Its deploy role may also manage the OIDC provider,
-                                the /cicd/gha/ roles and the permission-boundary
-                                policies at /boundaries/, which every other
+                                the /cicd/gha/ roles, the roles people use at
+                                /people/ (users class only) and the
+                                permission-boundary policies at /boundaries/,
+                                which every other
                                 repository is explicitly denied, and it is not
                                 denied changing itself (github-oidc-role-deploy.tf).
       manages_github            The repository's Terraform manages GitHub itself
@@ -646,9 +648,13 @@ variable "permission_boundaries" {
     Center permission set can reference the users class by name and path.
 
     Required, with at least the classes the federation's roles use (deploy,
-    read and service): without them the consumers' roles, and the roles they
-    create under /services/<repo>/, would carry no boundary, so a consumer
-    could run a service as a role with any policy it attaches. They must cover
+    read, service and users): without them the consumers' roles, and the roles
+    they create under /services/<repo>/, would carry no boundary, so a consumer
+    could run a service as a role with any policy it attaches. users bounds the
+    roles people use, which the baseline repository creates at /people/: it
+    must leave out every IAM write and iam:PassRole, as aws-organization's
+    does, because a person who could create or pass a role could step out of
+    it. They must cover
     every consumer's services in every account: deploy <svc>:*, read <svc>:Get*,
     List* and Describe*. A consumer that adds a service needs it in
     aws-organization's classes first.
@@ -664,8 +670,8 @@ variable "permission_boundaries" {
   nullable = false
 
   validation {
-    condition     = length(setsubtract(["deploy", "read", "service"], keys(var.permission_boundaries))) == 0
-    error_message = "permission_boundaries must carry the deploy, read and service classes (missing: ${join(", ", setsubtract(["deploy", "read", "service"], keys(var.permission_boundaries)))}): the consumers' deploy and read roles and the roles they create under /services/<repo>/ are bounded by them."
+    condition     = length(setsubtract(["deploy", "read", "service", "users"], keys(var.permission_boundaries))) == 0
+    error_message = "permission_boundaries must carry the deploy, read, service and users classes (missing: ${join(", ", setsubtract(["deploy", "read", "service", "users"], keys(var.permission_boundaries)))}): the consumers' deploy and read roles, the roles they create under /services/<repo>/ and the roles the baseline creates for people at /people/ are bounded by them."
   }
 
   validation {

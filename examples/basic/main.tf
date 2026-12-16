@@ -44,8 +44,8 @@ module "label" {
 data "aws_caller_identity" "current" {}
 
 # aws-organization's shared_permission_boundaries output in practice: the
-# deploy, read and service classes. Without them the consumers' roles, and the
-# roles they create, carry no boundary. The classes must cover every
+# deploy, read, service and users classes. Without them the consumers' roles,
+# and the roles they and the baseline create, carry no boundary. The classes must cover every
 # consumer's services (here lambda and logs).
 variable "permission_boundaries" {
   description = "The permission-boundary classes, keyed by class name."

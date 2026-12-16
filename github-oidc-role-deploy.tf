@@ -29,16 +29,28 @@
 #
 # The repository that applies THIS configuration (manages_account_baseline) is
 # the exception: its deploy role also manages the OIDC provider, the roles at
-# /cicd/gha/ and the permission-boundary policies, and it is not denied
-# changing itself, because maintaining these roles is its job. Its gate is the
-# Environment's reviewers.
+# /cicd/gha/, the permission-boundary policies and the roles people use at
+# /people/, and it is not denied changing itself, because maintaining these
+# roles is its job. Its gate is the Environment's reviewers.
+#
+# /people/ holds the roles people assume (an IAM user with MFA, or later
+# Identity Center), defined by the account baseline: a read-only role for
+# looking at logs, say. Flat, not per repository: only the baseline writes
+# there. Every role there is born with the users class, the ceiling for humans
+# (no IAM writes, no iam:PassRole), and keeps it. No pipeline role may assume
+# one (denyAssumingPeopleRoles, on every deploy and read role), and no service
+# may run as one: iam:PassRole and instance profiles are not granted there.
+# What the baseline writes into a people role's trust is not something IAM can
+# limit: like every trust it writes, it is gated by the Environment's
+# reviewers (permission-boundaries.tf, "What the boundary is for").
 #
 # Permission boundaries (CLF-54; permission-boundaries.tf), once the classes
 # are given: every consumer's deploy role carries the deploy class and the
 # baseline repository's its own <repo>-baseline boundary. iam:CreateRole on
 # /services/<repo>/ requires the service class, so every role a consumer
 # creates is born bounded; on /cicd/gha/ it requires the deploy or read class,
-# and attaching a boundary there accepts only those two.
+# and attaching a boundary there accepts only those two; on /people/ it
+# requires the users class, and attaching accepts only that one.
 
 locals {
   # The repository a pipeline role speaks for, on both its roles. The backend
@@ -157,6 +169,14 @@ locals {
   cicd_roles_arn        = "${local.account_arn_prefix}:role/${var.cicd_roles_path}/${var.github_oidc_path}/*"
   oidc_provider_arn     = "${local.account_arn_prefix}:oidc-provider/token.actions.githubusercontent.com"
   boundary_policies_arn = "${local.account_arn_prefix}:policy/boundaries/*"
+
+  # The roles people use, and their managed policies. Fixed, not an input:
+  # guards outside this module (an RCP or SCP in aws-organization, the roles'
+  # own comments) match the path as written, so it must be the same in every
+  # account.
+  people_roles_path   = "people"
+  people_roles_arn    = "${local.account_arn_prefix}:role/${local.people_roles_path}/*"
+  people_policies_arn = "${local.account_arn_prefix}:policy/${local.people_roles_path}/*"
 }
 
 # ---------------------------------------------------------------------------
@@ -429,6 +449,68 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
         }
       }
     }
+  }
+
+  # The baseline repository only: the roles people use, at /people/, and their
+  # managed policies. Not iam:PassRole, and no instance profiles: a person's
+  # role is never a service's.
+  dynamic "statement" {
+    for_each = local.consumers[each.value.repository].manages_account_baseline ? [1] : []
+
+    content {
+      sid       = "iamManagePeopleRoles"
+      effect    = "Allow"
+      actions   = local.iam_role_write_actions
+      resources = [local.people_roles_arn]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.consumers[each.value.repository].manages_account_baseline ? [1] : []
+
+    content {
+      sid       = "iamManagePeoplePolicies"
+      effect    = "Allow"
+      actions   = local.iam_policy_write_actions
+      resources = [local.people_policies_arn]
+    }
+  }
+
+  # Creating a people role, or replacing its boundary, only with the users
+  # class: the ceiling the Identity Center permission sets carry too. Removing
+  # it is granted to no pipeline role, and the baseline's own boundary denies
+  # it on /people/ (denyRemovingPeopleBoundaries).
+  dynamic "statement" {
+    for_each = local.consumers[each.value.repository].manages_account_baseline ? [1] : []
+
+    content {
+      sid       = "iamCreateAndBoundPeopleRoles"
+      effect    = "Allow"
+      actions   = ["iam:CreateRole", "iam:PutRolePermissionsBoundary"]
+      resources = [local.people_roles_arn]
+
+      dynamic "condition" {
+        for_each = local.boundaries_enabled ? [1] : []
+
+        content {
+          test     = "StringEquals"
+          variable = "iam:PermissionsBoundary"
+          values   = [local.class_boundary_arns["users"]]
+        }
+      }
+    }
+  }
+
+  # Every deploy role, the baseline's included: no assuming a person's role.
+  # Explicit, not only left out of the Allows: a trust policy that names a
+  # role's ARN admits it in the same account without any identity Allow, and
+  # the baseline writes those trusts. A pipeline that could hop into a people
+  # role would gain the users class's reach, wider than its own.
+  statement {
+    sid       = "denyAssumingPeopleRoles"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRole"]
+    resources = [local.people_roles_arn]
   }
 
   # Every other repository: no creating, changing or deleting a boundary
