@@ -140,7 +140,8 @@ variable "github_oidc_consumers" {
                      read-only, for PR plans.
       <repo>-deploy  trusts only <prefix>:environment:<environment>;
                      for applies through the GitHub Environment, which only
-                     allows main and requires reviewers.
+                     allows main and requires reviewers (unless
+                     requires_approval is false).
 
     A repository that lists environments gets one deploy role per entry
     instead, <repo>-<environment>-deploy, each trusting only its own
@@ -162,6 +163,15 @@ variable "github_oidc_consumers" {
                                 Defaults to the account key, so a repository that
                                 deploys to several shared accounts has one
                                 Environment, and one DEPLOY_ROLE_ARN, per account.
+      requires_approval         Whether the reviewer team must approve a deploy
+                                through that one Environment. Defaults to true.
+                                false is for a test stage deploying straight
+                                from main, whose only gate is then the review
+                                that merges into main (and who may publish a
+                                release): main stays the only deploying branch,
+                                and the deploy role, its name and its trust do
+                                not change. With environments, set it per
+                                Environment there instead.
       environments              Instead of environment: several Environments in
                                 this account, keyed by name (letters, digits,
                                 . _ -), each with its own deploy role. Per
@@ -220,8 +230,9 @@ variable "github_oidc_consumers" {
     Set in consumers.auto.tfvars.
   EOT
   type = map(map(object({
-    services    = list(string)
-    environment = optional(string)
+    services          = list(string)
+    environment       = optional(string)
+    requires_approval = optional(bool)
     environments = optional(map(object({
       requires_approval = optional(bool, true)
     })))
@@ -361,6 +372,18 @@ variable "github_oidc_consumers" {
       ]
     ]))
     error_message = "Set environment or environments, not both; environments, when set, lists at least one Environment."
+  }
+
+  # requires_approval at the consumer level is for its one Environment. With
+  # environments it would be unclear whether it overrides each Environment's
+  # own, so it is null there (no default in the type, so that "unset" shows).
+  validation {
+    condition = alltrue(flatten([
+      for account, consumers in var.github_oidc_consumers : [
+        for repo, consumer in consumers : consumer.environments == null || consumer.requires_approval == null
+      ]
+    ]))
+    error_message = "requires_approval at the repository level is for a single Environment. A repository with environments sets requires_approval per Environment: ${join(", ", sort(flatten([for account, consumers in var.github_oidc_consumers : [for repo, consumer in consumers : "${account}/${repo}" if consumer.environments != null && consumer.requires_approval != null]])))}."
   }
 
   # The baseline repository's deploy role is the one that applies this

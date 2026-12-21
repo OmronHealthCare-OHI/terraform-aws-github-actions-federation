@@ -108,8 +108,9 @@ resource "aws_iam_role_policy" "cicd_deploy_github_app_key" {
 # The one exception is the baseline repository's (manages_account_baseline):
 # it applies this file, so it maintains these roles and their guards, its own
 # included, and could drop that guard. For that role the secrets' resource
-# policy holds alone, behind the Environment's reviewers; its guard states the
-# intent, it is not a control.
+# policy holds alone, behind the Environment's reviewers (or, with
+# requires_approval = false, the review that merges into main); its guard
+# states the intent, it is not a control.
 #
 # Durable only together with the resource side: the guard binds the deploy
 # role, not a role it creates. Until CLF-54 bounds the roles a deploy role

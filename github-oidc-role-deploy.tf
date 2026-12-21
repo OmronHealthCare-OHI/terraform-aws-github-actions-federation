@@ -8,6 +8,11 @@
 # pull request cannot rewrite. Deliberately unlike the Luscii reference, which
 # also lets pull_request tokens assume the deploy role on its test stage.
 #
+# A consumer may drop the reviewers (requires_approval = false, for a stage
+# that deploys straight from main): its Environment still admits only main, so
+# the gate becomes the review that merges into main, and for a release, who may
+# publish it. The role, its name and its trust stay as they are.
+#
 # A consumer that lists environments (one per stage) gets one role per entry
 # instead, <repo>-<environment>-deploy, each trusting only its own
 # Environment. Every role below is keyed by its deploy unit: the repository
@@ -31,10 +36,11 @@
 # the exception: its deploy role also manages the OIDC provider, the roles at
 # /cicd/gha/ and the permission-boundary policies, and it is not denied
 # changing itself, because maintaining these roles is its job. Its gate is the
-# Environment's reviewers. In an account another repository owns
-# (account_ownership guest, the management account), it manages only its own:
-# the roles one level deeper, at /cicd/gha/<baseline repository>/, and its own
-# class policies, never the provider or the owner's roles and boundaries.
+# Environment's reviewers, or, where its consumer sets requires_approval =
+# false, the review that merges into main. In an account another repository
+# owns (account_ownership guest, the management account), it manages only its
+# own: the roles one level deeper, at /cicd/gha/<baseline repository>/, and its
+# own class policies, never the provider or the owner's roles and boundaries.
 #
 # Permission boundaries (CLF-54; permission-boundaries.tf), once the classes
 # are given: every consumer's deploy role carries the deploy class and the
@@ -56,7 +62,8 @@ locals {
 
   # One entry per deploy role: the repository and the Environment it applies
   # through, the role's name, and whether that Environment requires the
-  # reviewer team (github-environments.tf).
+  # reviewer team (github-environments.tf). A single-Environment consumer
+  # requires it unless it sets requires_approval = false; unset means true.
   github_oidc_deploy_units = merge([
     for repo, consumer in local.consumers : (
       consumer.environments == null
@@ -65,7 +72,7 @@ locals {
           repository        = repo
           environment       = coalesce(consumer.environment, local.account_key)
           role_name         = "${repo}${local.stage_infix}-deploy"
-          requires_approval = true
+          requires_approval = consumer.requires_approval == null ? true : consumer.requires_approval
         }
       }
       : {
@@ -497,7 +504,8 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
   # already; the deny holds even if a path or name ever came to overlap. Not
   # for the baseline repository, whose job is exactly to maintain these roles:
   # it is admin-equivalent by design, and its gate is the Environment's
-  # reviewers (permission-boundaries.tf, "What the boundary is for").
+  # reviewers, or the review that merges into main where requires_approval is
+  # false (permission-boundaries.tf, "What the boundary is for").
   dynamic "statement" {
     for_each = local.consumers[each.value.repository].manages_account_baseline ? [] : [1]
 
