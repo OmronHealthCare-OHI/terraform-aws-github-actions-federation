@@ -22,27 +22,48 @@ variable "account_id" {
   }
 }
 
-variable "manage_account_resources" {
+variable "account_ownership" {
   description = <<-EOT
-    Whether this configuration owns the account-wide resources: the GitHub
-    OIDC provider and the permission-boundary policies (the classes and the
-    baseline repository's own). Each exists once per account, so exactly one
-    configuration may create it.
+    Who owns this account's GitHub federation: the OIDC provider, the
+    permission-boundary policies and the pipeline roles. The provider and the
+    policies exist once per account, so exactly one configuration creates
+    each.
 
-    true (the default): creates them, as shared-workload does with one
-    workspace per account.
+    owner (the default): this configuration owns the account, as
+    shared-workload does with one workspace per account. It creates the
+    provider and the boundary policies (the classes and the baseline
+    repository's own), and the baseline repository's deploy role manages
+    every pipeline role at /<cicd_roles_path>/<github_oidc_path>/ and every
+    policy at /boundaries/.
 
-    false: where several workspaces share an account (one per stage, with the
-    stages of an environment in one account), every workspace but the owner
-    sets it. The module then reads the provider and the policies the owner
-    created, by their fixed names, and the plan fails until the owner has
-    applied, or if the provider doesn't accept the sts.amazonaws.com audience
-    every role here trusts. Roles, Environments and variables are not
-    account-wide and stay with every workspace.
+    sibling: another workspace of this configuration owns the account, where
+    several share it (one per stage, with the stages of an environment in one
+    account); every workspace but the owner sets it. The module reads the
+    provider and the policies the owner created, by their fixed names, and the
+    plan fails until the owner has applied, or if the provider doesn't accept
+    the sts.amazonaws.com audience every role here trusts. Roles, Environments
+    and variables are not account-wide and stay with every workspace.
+
+    guest: another repository owns the account and its provider, as
+    aws-organization does in the management account. The module reads the
+    provider and creates only this configuration's own boundary policies, the
+    classes (named <namespace>-<application>-<class>, which must not be the
+    owner's names) and the baseline's own. Its pipeline roles sit one level
+    deeper, at /<cicd_roles_path>/<github_oidc_path>/<baseline repository>/,
+    and the baseline repository's deploy role, and its boundary, reach only
+    that path and this configuration's own class policies, never the provider.
+    So the pipeline can't change the owner's pipeline roles, their trust, the
+    owner's boundaries or the provider: the owner's identity stays the
+    owner's. One workspace per account: a guest has no siblings.
   EOT
-  type        = bool
-  default     = true
+  type        = string
+  default     = "owner"
   nullable    = false
+
+  validation {
+    condition     = contains(["owner", "sibling", "guest"], var.account_ownership)
+    error_message = "account_ownership must be owner, sibling or guest."
+  }
 }
 
 variable "stage" {
@@ -50,16 +71,15 @@ variable "stage" {
     The stage this workspace deploys (dev, qa, stg, …), to put in the pipeline
     role names: <repo>-<stage>-read, <repo>-<stage>-deploy and
     <repo>-<stage>-<environment>-deploy. Only needed where several stages
-    share an account (see manage_account_resources), because the role names
+    share an account (see account_ownership), because the role names
     are per account. With an account per stage the account id already tells
     the stages apart, so leave it null (the default): names stay
     <repo>-read and <repo>-deploy.
 
     Set, it also widens the baseline boundary's own-boundary deny to every
     stage's baseline deploy role (<baseline>-*-deploy), so the owner of a
-    shared account sets it too; a workspace without
-    manage_account_resources fails its plan until the owner's boundary has
-    that pattern. No other consumer's deploy role name may then
+    shared account sets it too; a sibling workspace fails its plan until the
+    owner's boundary has that pattern. No other consumer's deploy role name may then
     start with "<baseline>-", which a stage or an Environment can produce
     from an unrelated key: that role would fall under the deny.
   EOT

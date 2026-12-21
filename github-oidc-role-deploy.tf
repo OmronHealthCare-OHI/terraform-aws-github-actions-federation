@@ -37,7 +37,10 @@
 # /cicd/gha/ and the permission-boundary policies, and it is not denied
 # changing itself, because maintaining these roles is its job. Its gate is the
 # Environment's reviewers, or, where its consumer sets requires_approval =
-# false, the review that merges into main.
+# false, the review that merges into main. In an account another repository
+# owns (account_ownership guest, the management account), it manages only its
+# own: the roles one level deeper, at /cicd/gha/<baseline repository>/, and its
+# own class policies, never the provider or the owner's roles and boundaries.
 #
 # Permission boundaries (CLF-54; permission-boundaries.tf), once the classes
 # are given: every consumer's deploy role carries the deploy class and the
@@ -161,9 +164,34 @@ locals {
   # The caller identity's account, as the calling configuration reads it
   # (account_id): the account the aws provider actually runs in.
   account_arn_prefix    = "arn:aws:iam::${var.account_id}"
-  cicd_roles_arn        = "${local.account_arn_prefix}:role/${var.cicd_roles_path}/${var.github_oidc_path}/*"
   oidc_provider_arn     = "${local.account_arn_prefix}:oidc-provider/token.actions.githubusercontent.com"
   boundary_policies_arn = "${local.account_arn_prefix}:policy/boundaries/*"
+
+  # The pipeline roles' IAM path. A guest's (account_ownership) is one level
+  # deeper, under the baseline repository's name: the account's owner keeps
+  # its own pipeline roles at the base path, and the baseline's grants below
+  # reach this level only. IAM role names are unique per account whatever the
+  # path, so a guest can't create a role named like one of the owner's either.
+  cicd_roles_iam_path = (
+    var.account_ownership == "guest"
+    ? "/${var.cicd_roles_path}/${var.github_oidc_path}/${local.baseline_repository}/"
+    : "/${var.cicd_roles_path}/${var.github_oidc_path}/"
+  )
+  cicd_roles_arn = "${local.account_arn_prefix}:role${local.cicd_roles_iam_path}*"
+
+  # What the baseline's deploy role, and its boundary, may manage besides the
+  # pipeline roles. As the owner or a sibling: the OIDC provider and every
+  # policy at /boundaries/. As a guest: no provider (the owner's), and only
+  # this configuration's own class policies, by exact ARN. Not a path: the
+  # classes keep the account-wide /boundaries/ every class's deny covers, the
+  # set of classes is fixed, and the owner's boundaries live there too. The
+  # baseline's own boundary is not among them: it is an account admin's.
+  baseline_manages_github_oidc_provider = var.account_ownership != "guest"
+  baseline_boundary_policy_arns = (
+    var.account_ownership == "guest"
+    ? sort([for class, boundary in module.permission_boundary : "${local.account_arn_prefix}:policy${boundary.policy_path}${boundary.policy_name}"])
+    : [local.boundary_policies_arn]
+  )
 }
 
 # ---------------------------------------------------------------------------
@@ -212,7 +240,7 @@ resource "aws_iam_role" "cicd_deploy" {
   depends_on = [github_repository_environment_deployment_policy.main]
 
   name               = each.value.role_name
-  path               = "/${var.cicd_roles_path}/${var.github_oidc_path}/"
+  path               = local.cicd_roles_iam_path
   description        = "GitHub Actions deploy role for ${var.github_organization}/${each.value.repository}: applies through the ${each.value.environment} Environment."
   assume_role_policy = data.aws_iam_policy_document.cicd_deploy_assume_role[each.key].json
 
@@ -348,9 +376,11 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
 
   # The baseline repository only: the GitHub OIDC provider, the pipeline roles
   # at /cicd/gha/ and the permission-boundary policies at /boundaries/ are the
-  # resources this configuration manages, and nobody else's.
+  # resources this configuration manages, and nobody else's. As a guest, only
+  # its own: the roles at its own path, its own class policies, and no
+  # provider (cicd_roles_arn, baseline_boundary_policy_arns).
   dynamic "statement" {
-    for_each = local.consumers[each.value.repository].manages_account_baseline ? [1] : []
+    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_manages_github_oidc_provider ? [1] : []
 
     content {
       sid       = "iamManageGithubOidcProvider"
@@ -405,7 +435,7 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
       sid       = "iamManagePermissionBoundaryPolicies"
       effect    = "Allow"
       actions   = local.iam_policy_write_actions
-      resources = [local.boundary_policies_arn]
+      resources = local.baseline_boundary_policy_arns
     }
   }
 
