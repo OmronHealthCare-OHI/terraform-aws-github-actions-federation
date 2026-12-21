@@ -16,7 +16,7 @@ mock_provider "aws" {
     }
   }
 
-  # The owner's class policies, read without manage_account_resources: the
+  # The owner's class policies, as a sibling reads them: the
   # same document the module renders (the mocked json above), as the owner
   # would have stored it, so the comparison holds unless a run overrides it.
   mock_data "aws_iam_policy" {
@@ -25,7 +25,7 @@ mock_provider "aws" {
     }
   }
 
-  # The owner's provider, read without manage_account_resources: a mocked
+  # The owner's provider, as a sibling or a guest reads it: a mocked
   # list would be random text, which the audience check rejects.
   mock_data "aws_iam_openid_connect_provider" {
     defaults = {
@@ -2604,18 +2604,18 @@ run "without_assumable_roles_the_baseline_assumes_none" {
   expect_failures = [check.declared_workspaces_can_be_created]
 }
 
-# --- Without manage_account_resources: another workspace owns the account ---
+# --- A sibling: another workspace owns the account ---------------------------
 #
 # Several workspaces in one account (one per stage): only the owner creates the
 # OIDC provider and the boundary policies, every other one reads them by their
 # fixed names. The data sources keep the ARNs they are given (only computed
 # attributes are mocked), so the roles' references are checked as built.
 
-run "without_account_resources_nothing_account_wide_is_created" {
+run "a_sibling_creates_nothing_account_wide" {
   command = plan
 
   variables {
-    manage_account_resources = false
+    account_ownership = "sibling"
     permission_boundaries = {
       deploy  = { allow_all = true, permit_policy_mutation = true }
       read    = { allow_all = true }
@@ -2626,17 +2626,17 @@ run "without_account_resources_nothing_account_wide_is_created" {
 
   assert {
     condition     = length(aws_iam_openid_connect_provider.github) == 0 && length(data.tls_certificate.github) == 0
-    error_message = "Without manage_account_resources, no OIDC provider is created."
+    error_message = "As a sibling, no OIDC provider is created."
   }
 
   assert {
     condition     = length(aws_iam_policy.baseline_boundary) == 0 && alltrue([for class, boundary in module.permission_boundary : boundary.policy_arn == null])
-    error_message = "Without manage_account_resources, no boundary policy is created, neither the classes nor the baseline's."
+    error_message = "As a sibling, no boundary policy is created, neither the classes nor the baseline's."
   }
 
   assert {
     condition     = output.github_oidc_provider_arn == "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
-    error_message = "Without manage_account_resources, the provider is the account's GitHub provider, read at its fixed ARN."
+    error_message = "As a sibling, the provider is the account's GitHub provider, read at its fixed ARN."
   }
 
   assert {
@@ -2648,7 +2648,7 @@ run "without_account_resources_nothing_account_wide_is_created" {
         ]
       ]))
     ])
-    error_message = "Without manage_account_resources, every read and deploy role trusts the provider that was read."
+    error_message = "As a sibling, every read and deploy role trusts the provider that was read."
   }
 
   assert {
@@ -2658,7 +2658,7 @@ run "without_account_resources_nothing_account_wide_is_created" {
       service = "arn:aws:iam::123456789012:policy/boundaries/omron-shared-service"
       users   = "arn:aws:iam::123456789012:policy/boundaries/omron-shared-users"
     }
-    error_message = "Without manage_account_resources, each class is read at /boundaries/<namespace>-<application>-<class>, the name its owner gives it."
+    error_message = "As a sibling, each class is read at /boundaries/<namespace>-<application>-<class>, the name its owner gives it."
   }
 
   assert {
@@ -2667,20 +2667,20 @@ run "without_account_resources_nothing_account_wide_is_created" {
       && aws_iam_role.cicd_deploy["shared-cicd-infrastructure"].permissions_boundary == "arn:aws:iam::123456789012:policy/boundaries/omron-shared-deploy"
       && alltrue([for role in aws_iam_role.cicd_read : role.permissions_boundary == "arn:aws:iam::123456789012:policy/boundaries/omron-shared-read"])
     )
-    error_message = "Without manage_account_resources, the roles carry the owner's boundaries: the baseline its own, the other deploy roles the deploy class, every read role the read class."
+    error_message = "As a sibling, the roles carry the owner's boundaries: the baseline its own, the other deploy roles the deploy class, every read role the read class."
   }
 
   assert {
     condition     = length(terraform_data.permission_boundary_coverage) == 1
-    error_message = "Without manage_account_resources, the classes are still rendered, so the coverage check still holds for this workspace's roles."
+    error_message = "As a sibling, the classes are still rendered, so the coverage check still holds for this workspace's roles."
   }
 }
 
-run "without_account_resources_a_provider_without_the_sts_audience_fails" {
+run "a_sibling_fails_on_a_provider_without_the_sts_audience" {
   command = plan
 
   variables {
-    manage_account_resources = false
+    account_ownership = "sibling"
   }
 
   override_data {
@@ -2694,11 +2694,11 @@ run "without_account_resources_a_provider_without_the_sts_audience_fails" {
 # The account carries a class other than the one this workspace renders, for
 # example a service added to aws-organization's deploy class but not yet
 # applied by the owner. Review on #65.
-run "without_account_resources_a_class_that_differs_from_the_rendering_fails" {
+run "a_sibling_fails_on_a_class_that_differs_from_the_rendering" {
   command = plan
 
   variables {
-    manage_account_resources = false
+    account_ownership = "sibling"
     permission_boundaries = {
       deploy  = { allow_all = true, permit_policy_mutation = true }
       read    = { allow_all = true }
@@ -2715,6 +2715,138 @@ run "without_account_resources_a_class_that_differs_from_the_rendering_fails" {
   }
 
   expect_failures = [data.aws_iam_policy.class_boundary]
+}
+
+# --- A guest: another repository owns the account -----------------------------
+#
+# connect-one-workload's prd-us shape: the management account, whose OIDC
+# provider, pipeline roles at /cicd/gha/ and boundaries at /boundaries/ are
+# aws-organization's. The guest reads the provider, creates its own boundary
+# policies, puts its pipeline roles one level deeper, and its baseline reaches
+# only those. The fixture's account stands in for it, its baseline for the
+# guest's.
+
+run "a_guest_reaches_only_its_own_roles_and_boundaries" {
+  command = plan
+
+  variables {
+    account_ownership = "guest"
+  }
+
+  assert {
+    condition     = length(aws_iam_openid_connect_provider.github) == 0 && output.github_oidc_provider_arn == "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
+    error_message = "A guest creates no OIDC provider: it reads the owner's, at its fixed ARN."
+  }
+
+  assert {
+    condition     = length(aws_iam_policy.baseline_boundary) == 1 && length(data.aws_iam_policy.class_boundary) == 0 && length(data.aws_iam_policy.baseline_boundary) == 0
+    error_message = "A guest creates its own boundary policies, the baseline's included, and reads none."
+  }
+
+  assert {
+    condition = (
+      alltrue([for role in aws_iam_role.cicd_deploy : role.path == "/cicd/gha/shared-workload/"])
+      && alltrue([for role in aws_iam_role.cicd_read : role.path == "/cicd/gha/shared-workload/"])
+    )
+    error_message = "A guest's pipeline roles sit one level deeper, under the baseline repository's name: /cicd/gha/<baseline>/."
+  }
+
+  # Its identity policy: no provider, the roles at its own path, its own class
+  # policies by exact ARN.
+  assert {
+    condition = (
+      !contains([for s in data.aws_iam_policy_document.cicd_deploy_permissions["shared-workload"].statement : s.sid], "iamManageGithubOidcProvider")
+      && alltrue([
+        for s in data.aws_iam_policy_document.cicd_deploy_permissions["shared-workload"].statement :
+        toset(s.resources) == toset(["arn:aws:iam::123456789012:role/cicd/gha/shared-workload/*"])
+        if contains(["iamManageCicdRoles", "iamCreateCicdRole", "iamSetPermissionBoundaryOnCicdRoles"], s.sid)
+      ])
+      && length([
+        for s in data.aws_iam_policy_document.cicd_deploy_permissions["shared-workload"].statement : s
+        if contains(["iamManageCicdRoles", "iamCreateCicdRole", "iamSetPermissionBoundaryOnCicdRoles"], s.sid)
+      ]) == 3
+      && one([
+        for s in data.aws_iam_policy_document.cicd_deploy_permissions["shared-workload"].statement : toset(s.resources)
+        if s.sid == "iamManagePermissionBoundaryPolicies"
+        ]) == toset([
+        "arn:aws:iam::123456789012:policy/boundaries/omron-shared-deploy",
+        "arn:aws:iam::123456789012:policy/boundaries/omron-shared-read",
+        "arn:aws:iam::123456789012:policy/boundaries/omron-shared-service",
+      ])
+    )
+    error_message = "A guest's baseline deploy role manages no provider, the pipeline roles at its own path only, and its own class policies only, by exact ARN."
+  }
+
+  # Its boundary says the same, because the pipeline rewrites its own policy:
+  # the same statements as the owner's but the provider's, each narrowed.
+  assert {
+    condition = toset([for s in data.aws_iam_policy_document.baseline_boundary[0].statement : s.sid]) == toset([
+      "iamRead",
+      "iamCreateServiceLinkedRoles",
+      "manageCicdRoles",
+      "createAndBoundCicdRoles",
+      "manageBoundaryPolicies",
+      "readApplyGithubAppKey",
+      "decryptApplyGithubAppKey",
+      "assumeStateAndProvisionerRoles",
+      "denyWritingThisBoundary",
+      "denyChangingOwnBoundary",
+      "denyRemovingPipelineBoundaries",
+      "denyAssumingAnyRoleButStateAndProvisioner",
+    ])
+    error_message = "A guest's baseline boundary has no statement for the OIDC provider, and otherwise the owner's."
+  }
+
+  assert {
+    condition = (
+      alltrue([
+        for s in data.aws_iam_policy_document.baseline_boundary[0].statement :
+        toset(s.resources) == toset(["arn:aws:iam::123456789012:role/cicd/gha/shared-workload/*"])
+        if contains(["manageCicdRoles", "createAndBoundCicdRoles", "denyRemovingPipelineBoundaries"], s.sid)
+      ])
+      && one([
+        for s in data.aws_iam_policy_document.baseline_boundary[0].statement : toset(s.resources)
+        if s.sid == "manageBoundaryPolicies"
+        ]) == toset([
+        "arn:aws:iam::123456789012:policy/boundaries/omron-shared-deploy",
+        "arn:aws:iam::123456789012:policy/boundaries/omron-shared-read",
+        "arn:aws:iam::123456789012:policy/boundaries/omron-shared-service",
+      ])
+      && one([
+        for s in data.aws_iam_policy_document.baseline_boundary[0].statement : toset(s.resources)
+        if s.sid == "denyChangingOwnBoundary"
+      ]) == toset(["arn:aws:iam::123456789012:role/cicd/gha/shared-workload/shared-workload-deploy"])
+    )
+    error_message = "A guest's baseline boundary allows the pipeline roles at its own path only and its own class policies only, and its own-boundary deny names its role at that path."
+  }
+
+  # Whatever a later statement is called: no Allow in either document reaches
+  # the base path's roles, every boundary policy, or the provider.
+  assert {
+    condition = alltrue(flatten([
+      for doc in [data.aws_iam_policy_document.cicd_deploy_permissions["shared-workload"], data.aws_iam_policy_document.baseline_boundary[0]] : [
+        for s in doc.statement : [
+          for r in coalesce(s.resources, []) :
+          !contains([
+            "arn:aws:iam::123456789012:role/cicd/gha/*",
+            "arn:aws:iam::123456789012:policy/boundaries/*",
+            "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com",
+          ], r)
+        ] if s.effect == "Allow"
+      ]
+    ]))
+    error_message = "No Allow of a guest's baseline, in its policy or its boundary, names the owner's pipeline roles, every boundary policy or the provider."
+  }
+}
+
+run "an_unknown_account_ownership_is_rejected" {
+  command = plan
+
+  variables {
+    account_ownership = "tenant"
+  }
+
+  expect_failures = [var.account_ownership]
 }
 
 # --- With a stage: several stages in one account -----------------------------
@@ -2915,16 +3047,15 @@ run "with_a_stage_a_consumer_environment_role_under_the_baselines_pattern_is_rej
   expect_failures = [terraform_data.stage_baseline_prefix]
 }
 
-# connect-one-workload's qa and stg shape: a stage, without
-# manage_account_resources. The owner's baseline boundary must name every
+# connect-one-workload's qa and stg shape: a stage, as a sibling. The owner's baseline boundary must name every
 # stage's baseline deploy role, or this one could swap its own boundary.
 # Review on #66.
-run "a_stage_without_account_resources_rejects_an_owner_boundary_without_the_pattern" {
+run "a_sibling_stage_rejects_an_owner_boundary_without_the_pattern" {
   command = plan
 
   variables {
-    stage                    = "qa"
-    manage_account_resources = false
+    stage             = "qa"
+    account_ownership = "sibling"
     permission_boundaries = {
       deploy  = { allow_all = true, permit_policy_mutation = true }
       read    = { allow_all = true }
@@ -2949,12 +3080,12 @@ run "a_stage_without_account_resources_rejects_an_owner_boundary_without_the_pat
   expect_failures = [terraform_data.stage_baseline_prefix]
 }
 
-run "a_stage_without_account_resources_accepts_an_owner_boundary_with_the_pattern" {
+run "a_sibling_stage_accepts_an_owner_boundary_with_the_pattern" {
   command = plan
 
   variables {
-    stage                    = "qa"
-    manage_account_resources = false
+    stage             = "qa"
+    account_ownership = "sibling"
     permission_boundaries = {
       deploy  = { allow_all = true, permit_policy_mutation = true }
       read    = { allow_all = true }
@@ -2985,12 +3116,12 @@ run "a_stage_without_account_resources_accepts_an_owner_boundary_with_the_patter
 # this workspace declares, so its rendering of the baseline boundary isn't the
 # policy the owner applied. Its baseline deploy role would carry a boundary
 # that doesn't allow that service. Review on #2 (CLF-146).
-run "a_stage_without_account_resources_rejects_an_owner_baseline_boundary_that_differs" {
+run "a_sibling_stage_rejects_an_owner_baseline_boundary_that_differs" {
   command = plan
 
   variables {
-    stage                    = "qa"
-    manage_account_resources = false
+    stage             = "qa"
+    account_ownership = "sibling"
     permission_boundaries = {
       deploy  = { allow_all = true, permit_policy_mutation = true }
       read    = { allow_all = true }

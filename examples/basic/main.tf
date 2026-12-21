@@ -19,8 +19,8 @@ terraform {
 
 # One account, one workspace: the shape shared-workload has. This instance
 # owns the account's OIDC provider and permission boundaries
-# (manage_account_resources defaults to true) and the consumers'
-# repository-level settings.
+# (account_ownership defaults to owner) and the consumers' repository-level
+# settings.
 
 provider "aws" {
   region              = "us-west-2"
