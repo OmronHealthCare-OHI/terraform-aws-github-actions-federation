@@ -97,7 +97,7 @@ resource "aws_iam_role" "cicd_read" {
   for_each = local.consumers
 
   name               = "${each.key}${local.stage_infix}-read"
-  path               = "/${var.cicd_roles_path}/${var.github_oidc_path}/"
+  path               = local.cicd_roles_iam_path
   description        = "GitHub Actions read role for ${var.github_organization}/${each.key}: PR plans."
   assume_role_policy = data.aws_iam_policy_document.cicd_read_assume_role[each.key].json
 

@@ -1,5 +1,5 @@
 output "github_oidc_provider_arn" {
-  description = "ARN of the GitHub Actions OIDC provider in this account, created here or, without manage_account_resources, read."
+  description = "ARN of the GitHub Actions OIDC provider in this account, created by the account's owner or, by a sibling or a guest (account_ownership), read."
   value       = local.github_oidc_provider_arn
 }
 
@@ -29,6 +29,6 @@ output "github_actions_settings" {
 }
 
 output "permission_boundary_arns" {
-  description = "ARN of each permission-boundary class's policy in this account, keyed by class name (permission-boundaries.tf). The same name and path in every account of the same label namespace and application: /boundaries/<namespace>-<application>-<class> (omron-shared-deploy, …). Created here or, without manage_account_resources, read. Empty when no classes are given."
+  description = "ARN of each permission-boundary class's policy in this account, keyed by class name (permission-boundaries.tf). The same name and path in every account of the same label namespace and application: /boundaries/<namespace>-<application>-<class> (omron-shared-deploy, …). Created here by the owner or a guest, or read by a sibling (account_ownership). Empty when no classes are given."
   value       = local.class_boundary_arns
 }

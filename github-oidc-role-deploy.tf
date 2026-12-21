@@ -8,6 +8,11 @@
 # pull request cannot rewrite. Deliberately unlike the Luscii reference, which
 # also lets pull_request tokens assume the deploy role on its test stage.
 #
+# A consumer may drop the reviewers (requires_approval = false, for a stage
+# that deploys straight from main): its Environment still admits only main, so
+# the gate becomes the review that merges into main, and for a release, who may
+# publish it. The role, its name and its trust stay as they are.
+#
 # A consumer that lists environments (one per stage) gets one role per entry
 # instead, <repo>-<environment>-deploy, each trusting only its own
 # Environment. Every role below is keyed by its deploy unit: the repository
@@ -31,18 +36,24 @@
 # the exception: its deploy role also manages the OIDC provider, the roles at
 # /cicd/gha/, the permission-boundary policies and the roles people use at
 # /people/, and it is not denied changing itself, because maintaining these
-# roles is its job. Its gate is the Environment's reviewers.
+# roles is its job. Its gate is the Environment's reviewers, or, where its
+# consumer sets requires_approval = false, the review that merges into main.
+# In an account another repository owns (account_ownership guest, the
+# management account), it manages only its own: the roles one level deeper,
+# at /cicd/gha/<baseline repository>/, and its own class policies, never the
+# provider, the owner's roles and boundaries, or the roles people use.
 #
 # /people/ holds the roles people assume (an IAM user with MFA, or later
 # Identity Center), defined by the account baseline: a read-only role for
-# looking at logs, say. Flat, not per repository: only the baseline writes
-# there. Every role there is born with the users class, the ceiling for humans
-# (no IAM writes, no iam:PassRole), and keeps it. No pipeline role may assume
-# one (denyAssumingPeopleRoles, on every deploy and read role), and no service
-# may run as one: iam:PassRole and instance profiles are not granted there.
-# What the baseline writes into a people role's trust is not something IAM can
-# limit: like every trust it writes, it is gated by the Environment's
-# reviewers (permission-boundaries.tf, "What the boundary is for").
+# looking at logs, say. Flat, not per repository: only the account owner's
+# baseline writes there, never a guest's. Every role there is born with the
+# users class, the ceiling for humans (no IAM writes, no iam:PassRole), and
+# keeps it. No pipeline role may assume one (denyAssumingPeopleRoles, on every
+# deploy and read role), and no service may run as one: iam:PassRole and
+# instance profiles are not granted there. What the baseline writes into a
+# people role's trust is not something IAM can limit: like every trust it
+# writes, it is gated by the Environment's reviewers (permission-boundaries.tf,
+# "What the boundary is for").
 #
 # Permission boundaries (CLF-54; permission-boundaries.tf), once the classes
 # are given: every consumer's deploy role carries the deploy class and the
@@ -65,7 +76,8 @@ locals {
 
   # One entry per deploy role: the repository and the Environment it applies
   # through, the role's name, and whether that Environment requires the
-  # reviewer team (github-environments.tf).
+  # reviewer team (github-environments.tf). A single-Environment consumer
+  # requires it unless it sets requires_approval = false; unset means true.
   github_oidc_deploy_units = merge([
     for repo, consumer in local.consumers : (
       consumer.environments == null
@@ -74,7 +86,7 @@ locals {
           repository        = repo
           environment       = coalesce(consumer.environment, local.account_key)
           role_name         = "${repo}${local.stage_infix}-deploy"
-          requires_approval = true
+          requires_approval = consumer.requires_approval == null ? true : consumer.requires_approval
         }
       }
       : {
@@ -166,7 +178,6 @@ locals {
   # The caller identity's account, as the calling configuration reads it
   # (account_id): the account the aws provider actually runs in.
   account_arn_prefix    = "arn:aws:iam::${var.account_id}"
-  cicd_roles_arn        = "${local.account_arn_prefix}:role/${var.cicd_roles_path}/${var.github_oidc_path}/*"
   oidc_provider_arn     = "${local.account_arn_prefix}:oidc-provider/token.actions.githubusercontent.com"
   boundary_policies_arn = "${local.account_arn_prefix}:policy/boundaries/*"
 
@@ -177,6 +188,37 @@ locals {
   people_roles_path   = "people"
   people_roles_arn    = "${local.account_arn_prefix}:role/${local.people_roles_path}/*"
   people_policies_arn = "${local.account_arn_prefix}:policy/${local.people_roles_path}/*"
+
+  # The pipeline roles' IAM path. A guest's (account_ownership) is one level
+  # deeper, under the baseline repository's name: the account's owner keeps
+  # its own pipeline roles at the base path, and the baseline's grants below
+  # reach this level only. IAM role names are unique per account whatever the
+  # path, so a guest can't create a role named like one of the owner's either.
+  cicd_roles_iam_path = (
+    var.account_ownership == "guest"
+    ? "/${var.cicd_roles_path}/${var.github_oidc_path}/${local.baseline_repository}/"
+    : "/${var.cicd_roles_path}/${var.github_oidc_path}/"
+  )
+  cicd_roles_arn = "${local.account_arn_prefix}:role${local.cicd_roles_iam_path}*"
+
+  # What the baseline's deploy role, and its boundary, may manage besides the
+  # pipeline roles. As the owner or a sibling: the OIDC provider and every
+  # policy at /boundaries/. As a guest: no provider (the owner's), and only
+  # this configuration's own class policies, by exact ARN. Not a path: the
+  # classes keep the account-wide /boundaries/ every class's deny covers, the
+  # set of classes is fixed, and the owner's boundaries live there too. The
+  # baseline's own boundary is not among them: it is an account admin's.
+  baseline_manages_github_oidc_provider = var.account_ownership != "guest"
+  baseline_boundary_policy_arns = (
+    var.account_ownership == "guest"
+    ? sort([for class, boundary in module.permission_boundary : "${local.account_arn_prefix}:policy${boundary.policy_path}${boundary.policy_name}"])
+    : [local.boundary_policies_arn]
+  )
+
+  # The roles people use belong to the account's owner: a guest's baseline
+  # manages none of them (it is still denied assuming them, like every
+  # pipeline role).
+  baseline_manages_people_roles = var.account_ownership != "guest"
 }
 
 # ---------------------------------------------------------------------------
@@ -225,7 +267,7 @@ resource "aws_iam_role" "cicd_deploy" {
   depends_on = [github_repository_environment_deployment_policy.main]
 
   name               = each.value.role_name
-  path               = "/${var.cicd_roles_path}/${var.github_oidc_path}/"
+  path               = local.cicd_roles_iam_path
   description        = "GitHub Actions deploy role for ${var.github_organization}/${each.value.repository}: applies through the ${each.value.environment} Environment."
   assume_role_policy = data.aws_iam_policy_document.cicd_deploy_assume_role[each.key].json
 
@@ -361,9 +403,11 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
 
   # The baseline repository only: the GitHub OIDC provider, the pipeline roles
   # at /cicd/gha/ and the permission-boundary policies at /boundaries/ are the
-  # resources this configuration manages, and nobody else's.
+  # resources this configuration manages, and nobody else's. As a guest, only
+  # its own: the roles at its own path, its own class policies, and no
+  # provider (cicd_roles_arn, baseline_boundary_policy_arns).
   dynamic "statement" {
-    for_each = local.consumers[each.value.repository].manages_account_baseline ? [1] : []
+    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_manages_github_oidc_provider ? [1] : []
 
     content {
       sid       = "iamManageGithubOidcProvider"
@@ -418,7 +462,7 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
       sid       = "iamManagePermissionBoundaryPolicies"
       effect    = "Allow"
       actions   = local.iam_policy_write_actions
-      resources = [local.boundary_policies_arn]
+      resources = local.baseline_boundary_policy_arns
     }
   }
 
@@ -451,11 +495,11 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
     }
   }
 
-  # The baseline repository only: the roles people use, at /people/, and their
-  # managed policies. Not iam:PassRole, and no instance profiles: a person's
+  # The baseline repository only, and not as a guest: the roles people use, at
+  # /people/, and their managed policies. Not iam:PassRole, and no instance profiles: a person's
   # role is never a service's.
   dynamic "statement" {
-    for_each = local.consumers[each.value.repository].manages_account_baseline ? [1] : []
+    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_manages_people_roles ? [1] : []
 
     content {
       sid       = "iamManagePeopleRoles"
@@ -466,7 +510,7 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
   }
 
   dynamic "statement" {
-    for_each = local.consumers[each.value.repository].manages_account_baseline ? [1] : []
+    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_manages_people_roles ? [1] : []
 
     content {
       sid       = "iamManagePeoplePolicies"
@@ -481,7 +525,7 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
   # it is granted to no pipeline role, and the baseline's own boundary denies
   # it on /people/ (denyRemovingPeopleBoundaries).
   dynamic "statement" {
-    for_each = local.consumers[each.value.repository].manages_account_baseline ? [1] : []
+    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_manages_people_roles ? [1] : []
 
     content {
       sid       = "iamCreateAndBoundPeopleRoles"
@@ -549,7 +593,8 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
   # already; the deny holds even if a path or name ever came to overlap. Not
   # for the baseline repository, whose job is exactly to maintain these roles:
   # it is admin-equivalent by design, and its gate is the Environment's
-  # reviewers (permission-boundaries.tf, "What the boundary is for").
+  # reviewers, or the review that merges into main where requires_approval is
+  # false (permission-boundaries.tf, "What the boundary is for").
   dynamic "statement" {
     for_each = local.consumers[each.value.repository].manages_account_baseline ? [] : [1]
 

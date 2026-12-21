@@ -16,6 +16,10 @@ repos:
         files: \.(tf|md)$
         args:
           - --hook-config=--path-to-file=README.md
+          # Submodules have no .terraform-docs.yml, so lockfile: false there
+          # has to come from the command line. CI checks only the root README,
+          # which reads it from .terraform-docs.yml.
+          - --args=--lockfile=false
       - id: terraform_tflint
         files: \.tf$
         args:

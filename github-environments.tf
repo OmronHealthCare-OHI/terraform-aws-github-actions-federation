@@ -17,10 +17,13 @@
 #
 # One Environment per deploy role (github_oidc_consumers' environment
 # defaults to the account key), so account workspaces never manage the same
-# one. A repository with environments has one per stage; a stage may drop the
+# one. A repository with environments has one per stage. A stage may drop the
 # reviewers (requires_approval = false: a test stage, deploying straight from
-# main), never the main-only policy below. Without reviewers there is no
-# approval to self-review, so prevent_self_review follows requires_approval.
+# main), never the main-only policy below: per Environment in environments, or
+# for the consumer's single Environment, where each workspace is a stage. The
+# gate is then the review that merges into main, and for a release, who may
+# publish it. Without reviewers there is no approval to self-review, so
+# prevent_self_review follows requires_approval.
 
 resource "github_repository_environment" "consumer" {
   for_each = local.github_oidc_deploy_units
