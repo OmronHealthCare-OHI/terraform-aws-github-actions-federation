@@ -45,7 +45,9 @@ jobs:
             echo "::error::Release tag '$TAG' is not X.Y.Z, so no moving tag follows from it."
             exit 1
           fi
-          published=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName')
+          # Every page: a release left out here could lose its tag to an older one.
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select((.draft or .prerelease) | not) | .tag_name')
           versions=$(printf '%s\n' "$published" "$TAG" | grep -E "$semver" | sort -V)
 
           refs=()
