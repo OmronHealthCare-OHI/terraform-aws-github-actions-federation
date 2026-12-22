@@ -8,8 +8,10 @@ on:
 # should have moved behind. GitHub keeps only the newest *pending* run per
 # group, so a third release published while one runs and one waits still
 # replaces the waiting one. Re-run that one: it only moves what it should.
+# Pre-releases queue apart: they move nothing, so they must not replace a
+# waiting release either.
 concurrency:
-  group: ci-release
+  group: ci-release-${{ github.event.release.prerelease && 'pre' || 'full' }}
   cancel-in-progress: false
 
 # A called workflow cannot hold more than the caller grants, so the job below
