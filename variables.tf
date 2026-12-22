@@ -53,8 +53,8 @@ variable "account_ownership" {
     and the baseline repository's deploy role, and its boundary, reach only
     that path and this configuration's own class policies, never the provider.
     So the pipeline can't change the owner's pipeline roles, their trust, the
-    owner's boundaries or the provider: the owner's identity stays the
-    owner's. One workspace per account: a guest has no siblings.
+    owner's boundaries, the provider or the roles people use at /people/: the
+    owner's identity stays the owner's. One workspace per account: a guest has no siblings.
   EOT
   type        = string
   default     = "owner"
@@ -105,13 +105,24 @@ variable "github_organization" {
 }
 
 variable "cicd_roles_path" {
-  description = "Top-level IAM path segment (no slashes) for pipeline-owned roles. Composed with github_oidc_path into the roles' path: \"cicd\" + \"gha\" gives /cicd/gha/. The path is the key of the permission-boundary taxonomy (CLF-54): pipeline roles here carry the deploy or read class (permission-boundaries.tf)."
+  description = "Top-level IAM path segment (no slashes) for pipeline-owned roles. Composed with github_oidc_path into the roles' path: \"cicd\" + \"gha\" gives /cicd/gha/. The path is the key of the permission-boundary taxonomy (CLF-54): pipeline roles here carry the deploy or read class (permission-boundaries.tf). It can't be people or services, the paths of the roles people use and of the consumers' service roles."
   type        = string
   default     = "cicd"
 
   validation {
     condition     = can(regex("^[A-Za-z0-9_-]+$", var.cicd_roles_path))
     error_message = "cicd_roles_path is a single path segment: letters, digits, _ and - only, no slashes."
+  }
+
+  # The pipeline's own grants are written on /<cicd_roles_path>/<github_oidc_path>/*.
+  # On "people" that pattern would also match the roles people use, so the
+  # pipeline could create or re-bound them with its own class instead of users;
+  # on "services" it would match a consumer's /services/<repo>/ when
+  # github_oidc_path names that repository. Compared lowercased so a casing
+  # variant can't slip a near-copy of either path past the check.
+  validation {
+    condition     = !contains(["people", "services"], lower(var.cicd_roles_path))
+    error_message = "cicd_roles_path can't be people or services: those top-level paths hold the roles people use and the consumers' service roles, and the pipeline's grants on /<cicd_roles_path>/<github_oidc_path>/* would reach into them."
   }
 }
 
@@ -192,8 +203,11 @@ variable "github_oidc_consumers" {
       manages_account_baseline  Exactly one repository per account: the one
                                 whose deploy role applies this configuration.
                                 Its deploy role may also manage the OIDC provider,
-                                the /cicd/gha/ roles and the permission-boundary
-                                policies at /boundaries/, which every other
+                                the /cicd/gha/ roles, the roles people use at
+                                /people/ (users class only, not as a
+                                guest) and the
+                                permission-boundary policies at /boundaries/,
+                                which every other
                                 repository is explicitly denied, and it is not
                                 denied changing itself (github-oidc-role-deploy.tf).
       manages_github            The repository's Terraform manages GitHub itself
@@ -689,9 +703,13 @@ variable "permission_boundaries" {
     Center permission set can reference the users class by name and path.
 
     Required, with at least the classes the federation's roles use (deploy,
-    read and service): without them the consumers' roles, and the roles they
-    create under /services/<repo>/, would carry no boundary, so a consumer
-    could run a service as a role with any policy it attaches. They must cover
+    read, service and users): without them the consumers' roles, and the roles
+    they create under /services/<repo>/, would carry no boundary, so a consumer
+    could run a service as a role with any policy it attaches. users bounds the
+    roles people use, which the baseline repository creates at /people/: it
+    must leave out every IAM write and iam:PassRole, as aws-organization's
+    does, because a person who could create or pass a role could step out of
+    it. They must cover
     every consumer's services in every account: deploy <svc>:*, read <svc>:Get*,
     List* and Describe*. A consumer that adds a service needs it in
     aws-organization's classes first.
@@ -707,8 +725,8 @@ variable "permission_boundaries" {
   nullable = false
 
   validation {
-    condition     = length(setsubtract(["deploy", "read", "service"], keys(var.permission_boundaries))) == 0
-    error_message = "permission_boundaries must carry the deploy, read and service classes (missing: ${join(", ", setsubtract(["deploy", "read", "service"], keys(var.permission_boundaries)))}): the consumers' deploy and read roles and the roles they create under /services/<repo>/ are bounded by them."
+    condition     = length(setsubtract(["deploy", "read", "service", "users"], keys(var.permission_boundaries))) == 0
+    error_message = "permission_boundaries must carry the deploy, read, service and users classes (missing: ${join(", ", setsubtract(["deploy", "read", "service", "users"], keys(var.permission_boundaries)))}): the consumers' deploy and read roles, the roles they create under /services/<repo>/ and the roles the baseline creates for people at /people/ are bounded by them."
   }
 
   validation {

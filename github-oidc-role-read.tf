@@ -254,6 +254,17 @@ data "aws_iam_policy_document" "cicd_read_permissions" {
   # Permission boundaries are created, changed and deleted by this repository
   # alone (github-oidc-role-deploy.tf). A read role grants no write anyway; the
   # deny keeps the rule true whatever the grants above become.
+  # No read role, the baseline's included, may assume a person's role: any
+  # workflow in the repository can assume this one, and a trust that names it
+  # would admit it without an identity Allow (github-oidc-role-deploy.tf,
+  # denyAssumingPeopleRoles).
+  statement {
+    sid       = "denyAssumingPeopleRoles"
+    effect    = "Deny"
+    actions   = ["sts:AssumeRole"]
+    resources = [local.people_roles_arn]
+  }
+
   dynamic "statement" {
     for_each = each.value.manages_account_baseline ? [] : [1]
 
