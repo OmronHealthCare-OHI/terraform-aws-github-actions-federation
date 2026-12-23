@@ -476,7 +476,7 @@ data "aws_iam_policy_document" "baseline_boundary" {
 }
 
 module "baseline_boundary_label" {
-  source = "github.com/OmronHealthCare-OHI/terraform-null-label?ref=1.0.0"
+  source = "github.com/OmronHealthCare-OHI/terraform-null-label?ref=1.1"
 
   context = var.label_context
   name    = local.baseline_boundary_name
