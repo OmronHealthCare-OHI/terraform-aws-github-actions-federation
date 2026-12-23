@@ -220,6 +220,22 @@ other way round: from `regions.json` first, then here; deleting its state is a
 separate, deliberate step.
 
 
+### Changes made by hand to an Environment
+
+Two changes made in GitHub never show up as a difference in a plan, so each
+plan reads the Environment and fails on them (`github-environments.tf`):
+
+| In GitHub | Why Terraform doesn't see it | What to do |
+|---|---|---|
+| A branch or tag policy added beside `main` | It only knows the policy it manages. | Remove the extra policy by hand. |
+| All reviewers removed where `requires_approval` is true | The provider keeps the old reviewers in state. | Set the reviewer team again by hand, with "Prevent self-review" on. An apply doesn't restore it. |
+
+Any other change to the reviewers, the self-review setting or the admin bypass
+is an ordinary difference, which the next apply corrects. If a plan already
+changes an Environment, the check runs during the apply, after that change: it
+never blocks an apply that adds or drops the reviewers, but a missing reviewer
+on another Environment then fails the apply instead of the plan.
+
 ## The vendored permission-boundary module
 
 `modules/iam-policy-permission-boundary` is
@@ -318,6 +334,7 @@ Versions and releases: see [CONTRIBUTING.md](CONTRIBUTING.md).
 | [aws_iam_policy_document.cicd_read_permissions](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
 | [github_rest_api.deployment_policies](https://registry.terraform.io/providers/integrations/github/latest/docs/data-sources/rest_api) | data source |
 | [github_rest_api.oidc_subject](https://registry.terraform.io/providers/integrations/github/latest/docs/data-sources/rest_api) | data source |
+| [github_rest_api.required_reviewers](https://registry.terraform.io/providers/integrations/github/latest/docs/data-sources/rest_api) | data source |
 | [github_team.reviewers](https://registry.terraform.io/providers/integrations/github/latest/docs/data-sources/team) | data source |
 | [tls_certificate.github](https://registry.terraform.io/providers/hashicorp/tls/latest/docs/data-sources/certificate) | data source |
 

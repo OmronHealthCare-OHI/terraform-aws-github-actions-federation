@@ -114,6 +114,33 @@ override_data {
   }
 }
 
+# Each Environment that requires approval, as GitHub returns it today: the
+# reviewer team, no self-review. The registry's test stage requires none, so it
+# isn't read.
+override_data {
+  target = data.github_rest_api.required_reviewers["shared-terraform-registry:production"]
+  values = {
+    code = 200
+    body = "{\"name\":\"production\",\"can_admins_bypass\":true,\"protection_rules\":[{\"id\":1,\"type\":\"required_reviewers\",\"prevent_self_review\":true,\"reviewers\":[{\"type\":\"Team\",\"reviewer\":{\"id\":18466465,\"slug\":\"cloud-foundations-in-connect-one-app\"}}]},{\"id\":9,\"type\":\"branch_policy\"}]}"
+  }
+}
+
+override_data {
+  target = data.github_rest_api.required_reviewers["shared-workload"]
+  values = {
+    code = 200
+    body = "{\"name\":\"cicd\",\"can_admins_bypass\":true,\"protection_rules\":[{\"id\":2,\"type\":\"required_reviewers\",\"prevent_self_review\":true,\"reviewers\":[{\"type\":\"Team\",\"reviewer\":{\"id\":18466465,\"slug\":\"cloud-foundations-in-connect-one-app\"}}]},{\"id\":9,\"type\":\"branch_policy\"}]}"
+  }
+}
+
+override_data {
+  target = data.github_rest_api.required_reviewers["shared-cicd-infrastructure"]
+  values = {
+    code = 200
+    body = "{\"name\":\"cicd\",\"can_admins_bypass\":true,\"protection_rules\":[{\"id\":3,\"type\":\"required_reviewers\",\"prevent_self_review\":true,\"reviewers\":[{\"type\":\"Team\",\"reviewer\":{\"id\":18466465,\"slug\":\"cloud-foundations-in-connect-one-app\"}}]},{\"id\":9,\"type\":\"branch_policy\"}]}"
+  }
+}
+
 mock_provider "tls" {
   mock_data "tls_certificate" {
     defaults = {
@@ -1723,6 +1750,11 @@ run "an_environment_name_with_a_space_is_encoded_in_the_endpoint" {
     condition     = data.github_rest_api.deployment_policies["shared-cicd-infrastructure"].endpoint == "repos/OmronHealthCare-OHI/shared-cicd-infrastructure/environments/release%20candidate/deployment-branch-policies"
     error_message = "A space in the Environment name must reach GitHub as %20, not +."
   }
+
+  assert {
+    condition     = data.github_rest_api.required_reviewers["shared-cicd-infrastructure"].endpoint == "repos/OmronHealthCare-OHI/shared-cicd-infrastructure/environments/release%20candidate"
+    error_message = "The reviewers are read from the same Environment, its name encoded the same way."
+  }
 }
 
 run "an_extra_deployment_policy_fails_the_plan" {
@@ -1765,6 +1797,118 @@ run "an_environment_github_does_not_find_fails_the_plan" {
   }
 
   expect_failures = [data.github_rest_api.deployment_policies["shared-workload"]]
+}
+
+# The provider keeps removed reviewers in state, so its own plan shows nothing
+# (github-environments.tf): the read of the Environment is what fails. Like the
+# policy runs above, these need the Environments the apply run created.
+run "reviewers_removed_in_github_fail_the_plan" {
+  command = plan
+
+  override_data {
+    target = data.github_rest_api.required_reviewers["shared-workload"]
+    values = {
+      code = 200
+      body = "{\"name\":\"cicd\",\"can_admins_bypass\":true,\"protection_rules\":[{\"id\":9,\"type\":\"branch_policy\"}]}"
+    }
+  }
+
+  expect_failures = [data.github_rest_api.required_reviewers["shared-workload"]]
+}
+
+run "another_reviewer_beside_the_team_fails_the_plan" {
+  command = plan
+
+  override_data {
+    target = data.github_rest_api.required_reviewers["shared-terraform-registry:production"]
+    values = {
+      code = 200
+      body = "{\"name\":\"production\",\"can_admins_bypass\":true,\"protection_rules\":[{\"id\":1,\"type\":\"required_reviewers\",\"prevent_self_review\":true,\"reviewers\":[{\"type\":\"Team\",\"reviewer\":{\"id\":18466465,\"slug\":\"cloud-foundations-in-connect-one-app\"}},{\"type\":\"User\",\"reviewer\":{\"id\":18466465,\"login\":\"someone\"}}]},{\"id\":9,\"type\":\"branch_policy\"}]}"
+    }
+  }
+
+  expect_failures = [data.github_rest_api.required_reviewers["shared-terraform-registry:production"]]
+}
+
+# Any one reviewer is enough to approve, so a user in the team's place fails
+# too, even one whose id happens to be the team's.
+run "a_user_with_the_teams_id_fails_the_plan" {
+  command = plan
+
+  override_data {
+    target = data.github_rest_api.required_reviewers["shared-cicd-infrastructure"]
+    values = {
+      code = 200
+      body = "{\"name\":\"cicd\",\"can_admins_bypass\":true,\"protection_rules\":[{\"id\":3,\"type\":\"required_reviewers\",\"prevent_self_review\":true,\"reviewers\":[{\"type\":\"User\",\"reviewer\":{\"id\":18466465,\"login\":\"someone\"}}]},{\"id\":9,\"type\":\"branch_policy\"}]}"
+    }
+  }
+
+  expect_failures = [data.github_rest_api.required_reviewers["shared-cicd-infrastructure"]]
+}
+
+run "self_review_allowed_in_github_fails_the_plan" {
+  command = plan
+
+  override_data {
+    target = data.github_rest_api.required_reviewers["shared-workload"]
+    values = {
+      code = 200
+      body = "{\"name\":\"cicd\",\"can_admins_bypass\":true,\"protection_rules\":[{\"id\":2,\"type\":\"required_reviewers\",\"prevent_self_review\":false,\"reviewers\":[{\"type\":\"Team\",\"reviewer\":{\"id\":18466465,\"slug\":\"cloud-foundations-in-connect-one-app\"}}]},{\"id\":9,\"type\":\"branch_policy\"}]}"
+    }
+  }
+
+  expect_failures = [data.github_rest_api.required_reviewers["shared-workload"]]
+}
+
+run "an_approval_environment_github_does_not_find_fails_the_plan" {
+  command = plan
+
+  override_data {
+    target = data.github_rest_api.required_reviewers["shared-workload"]
+    values = {
+      code = 404
+      body = "{\"message\":\"Not Found\"}"
+    }
+  }
+
+  expect_failures = [data.github_rest_api.required_reviewers["shared-workload"]]
+}
+
+# Only the Environments that require approval are read: a stage without
+# reviewers is as it should be.
+run "a_stage_without_approval_is_not_checked_for_reviewers" {
+  command = plan
+
+  assert {
+    condition     = sort(keys(data.github_rest_api.required_reviewers)) == tolist(["shared-cicd-infrastructure", "shared-terraform-registry:production", "shared-workload"])
+    error_message = "Every Environment with requires_approval is read, and the registry's test stage (requires_approval = false) is not."
+  }
+}
+
+# The check must not stop the apply that sets the reviewers. The test stage
+# exists without them, and nothing overrides its read, so reading it at plan
+# would get the mock's 404 and fail. It passes because the read waits for the
+# pending change (depends_on).
+run "a_stage_gaining_approval_is_read_only_after_the_apply" {
+  command = plan
+
+  variables {
+    github_oidc_consumers = {
+      cicd = {
+        "shared-workload"            = { manages_account_baseline = true, services = [], manages_github = true }
+        "shared-cicd-infrastructure" = { services = ["s3", "kms", "secretsmanager"] }
+        "shared-terraform-registry" = {
+          services     = ["apigateway", "dynamodb", "events", "lambda", "logs", "s3", "ssm", "states"]
+          environments = { test = {}, production = {} }
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = length(github_repository_environment.consumer["shared-terraform-registry:test"].reviewers) == 1 && contains(keys(data.github_rest_api.required_reviewers), "shared-terraform-registry:test")
+    error_message = "The test stage plans its reviewers, and its check is in the plan for the apply to run."
+  }
 }
 
 # A repository with environments: one deploy role, Environment and set of
