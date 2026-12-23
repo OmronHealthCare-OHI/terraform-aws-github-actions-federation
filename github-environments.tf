@@ -61,6 +61,16 @@ resource "github_repository_environment_deployment_policy" "main" {
   branch_pattern = "main"
 }
 
+locals {
+  # Each Environment in GitHub's REST API, for the two reads below. urlencode
+  # writes a space as "+", which a URL path reads as a literal plus; a "+" in
+  # the name is already %2B by then, so only spaces become %20.
+  github_environment_endpoint = {
+    for key, unit in local.github_oidc_deploy_units :
+    key => "repos/${var.github_organization}/${unit.repository}/environments/${replace(urlencode(unit.environment), "+", "%20")}"
+  }
+}
+
 # Terraform manages the one policy above and cannot see any other: a branch or
 # tag policy added in GitHub would let that ref deploy while every plan showed
 # no drift. So each plan reads the Environment's whole policy list and fails
@@ -74,9 +84,7 @@ resource "github_repository_environment_deployment_policy" "main" {
 data "github_rest_api" "deployment_policies" {
   for_each = local.github_oidc_deploy_units
 
-  # urlencode writes a space as "+", which a URL path reads as a literal plus;
-  # a "+" in the name is already %2B by then, so only spaces become %20.
-  endpoint = "repos/${var.github_organization}/${each.value.repository}/environments/${replace(urlencode(each.value.environment), "+", "%20")}/deployment-branch-policies"
+  endpoint = "${local.github_environment_endpoint[each.key]}/deployment-branch-policies"
 
   depends_on = [github_repository_environment_deployment_policy.main]
 
@@ -94,6 +102,58 @@ data "github_rest_api" "deployment_policies" {
         false,
       )
       error_message = "${var.github_organization}/${each.value.repository}'s ${each.value.environment} Environment allows more than the main branch to deploy: ${join(", ", [for p in try(jsondecode(self.body).branch_policies, []) : "${p.type} ${p.name}"])}. Remove every policy but main in GitHub."
+    }
+  }
+}
+
+# Reviewers removed in GitHub are drift no plan shows either: the provider
+# (integrations/github 6.13.0, and its main branch on 2026-12-23) updates
+# reviewers and prevent_self_review only when GitHub returns a
+# required_reviewers rule. Without any reviewer there is no such rule, so the
+# state keeps the old ones. So each plan reads the Environment itself, and
+# fails unless it requires exactly the reviewer team, without self-review. Only
+# where requires_approval holds: a stage without reviewers has nothing to lose.
+#
+# can_admins_bypass is not checked: the provider reads it every time, so a
+# change made by hand is an ordinary diff.
+#
+# depends_on: with any change to an Environment pending, the read waits for the
+# apply that makes it. So the check never stops the apply that creates an
+# Environment, or adds, corrects or drops its reviewers. It fails at plan only
+# when no Environment has a change planned, and then an apply would restore
+# nothing: the reviewers go back by hand.
+# tflint-ignore: terraform_unused_declarations
+data "github_rest_api" "required_reviewers" {
+  for_each = { for key, unit in local.github_oidc_deploy_units : key => unit if unit.requires_approval }
+
+  endpoint = local.github_environment_endpoint[each.key]
+
+  depends_on = [github_repository_environment.consumer]
+
+  lifecycle {
+    postcondition {
+      condition     = self.code == 200
+      error_message = "GitHub answered ${self.code} for ${var.github_organization}/${each.value.repository}'s ${each.value.environment} Environment: it must exist, and the token must reach it."
+    }
+
+    # Type and id together: a user and a team may share an id. No rule makes
+    # one() null, which try() turns into a failure.
+    postcondition {
+      condition = try(
+        [for r in one([for rule in jsondecode(self.body).protection_rules : rule if rule.type == "required_reviewers"]).reviewers : "${r.type} ${r.reviewer.id}"]
+        == ["Team ${data.github_team.reviewers[local.reviewer_team_of[each.value.repository]].id}"],
+        false,
+      )
+      error_message = "${var.github_organization}/${each.value.repository}'s ${each.value.environment} Environment must require the approval of the team ${local.reviewer_team_of[each.value.repository]} and nobody else, but its required reviewers in GitHub are: ${try(join(", ", [for r in one([for rule in jsondecode(self.body).protection_rules : rule if rule.type == "required_reviewers"]).reviewers : "${r.type} ${try(r.reviewer.slug, r.reviewer.login)}"]), "none")}. An apply does not put removed reviewers back: set the team again by hand, with \"Prevent self-review\" on, under Settings > Environments in the repository."
+    }
+
+    # Without a rule the postcondition above already fails and says why.
+    postcondition {
+      condition = try(
+        alltrue([for rule in jsondecode(self.body).protection_rules : rule.prevent_self_review if rule.type == "required_reviewers"]),
+        false,
+      )
+      error_message = "${var.github_organization}/${each.value.repository}'s ${each.value.environment} Environment lets whoever starts a deployment approve it: turn \"Prevent self-review\" on under Settings > Environments in the repository."
     }
   }
 }
