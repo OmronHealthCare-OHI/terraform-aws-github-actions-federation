@@ -412,14 +412,15 @@ variable "github_oidc_consumers" {
   }
 
   # A malformed ARN denies nothing, without an error. A wildcard for the
-  # service or for the whole resource would deny the role its own stage too.
+  # service or for the whole resource would deny the role its own stage too;
+  # "?" is one as well, so ?* is refused like *.
   validation {
     condition = alltrue(flatten([
       for account, consumers in var.github_oidc_consumers : [
         for repo, consumer in consumers : [
           for environment, settings in(consumer.environments == null ? {} : consumer.environments) : [
             for arn in settings.denied_resources :
-            can(regex("^arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:([0-9]{12})?:[^\\s]*[^*\\s][^\\s]*$", arn))
+            can(regex("^arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:([0-9]{12})?:[^\\s]*[^*?\\s][^\\s]*$", arn))
           ]
         ]
       ]

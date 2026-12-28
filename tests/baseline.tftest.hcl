@@ -2084,6 +2084,22 @@ run "a_denied_resource_that_covers_a_whole_service_is_rejected" {
   expect_failures = [var.github_oidc_consumers]
 }
 
+# IAM's "?" matches any one character, so ?* covers everything * does.
+run "a_denied_resource_of_only_wildcards_is_rejected" {
+  command = plan
+
+  variables {
+    github_oidc_consumers = {
+      cicd = {
+        "shared-workload" = { manages_account_baseline = true, services = [], manages_github = true }
+        "stage-fixture"   = { services = ["s3"], environments = { test = { denied_resources = ["arn:aws:s3:::?*"] } } }
+      }
+    }
+  }
+
+  expect_failures = [var.github_oidc_consumers]
+}
+
 run "environment_and_environments_together_are_rejected" {
   command = plan
 
