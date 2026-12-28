@@ -3146,11 +3146,11 @@ run "a_sibling_fails_on_a_class_that_differs_from_the_rendering" {
 # connect-one-workload's prd-us shape: the management account, whose OIDC
 # provider, pipeline roles at /cicd/gha/ and boundaries at /boundaries/ are
 # aws-organization's. The guest reads the provider, creates its own boundary
-# policies, puts its pipeline roles one level deeper, and its baseline reaches
-# only those. The fixture's account stands in for it, its baseline for the
-# guest's.
+# policies and puts its pipeline roles one level deeper. Its pipeline writes no
+# IAM, those included: an account admin applies them. The fixture's account
+# stands in for it, its baseline for the guest's.
 
-run "a_guest_reaches_only_its_own_roles_and_boundaries" {
+run "a_guest_pipeline_writes_no_iam" {
   command = plan
 
   variables {
@@ -3195,42 +3195,23 @@ run "a_guest_reaches_only_its_own_roles_and_boundaries" {
     error_message = "A guest's pipeline roles sit one level deeper, under the baseline repository's name: /cicd/gha/<baseline>/."
   }
 
-  # Its identity policy: no provider, the roles at its own path, its own class
-  # policies by exact ARN.
+  # Its identity policy: none of the grants the owner's baseline has besides a
+  # consumer's. Its own path would be no limit: a role it writes there carries
+  # the deploy class, which allows IAM writes on every role in the account.
   assert {
-    condition = (
-      !contains([for s in data.aws_iam_policy_document.cicd_deploy_permissions["shared-workload"].statement : s.sid], "iamManageGithubOidcProvider")
-      && alltrue([
-        for s in data.aws_iam_policy_document.cicd_deploy_permissions["shared-workload"].statement :
-        toset(s.resources) == toset(["arn:aws:iam::123456789012:role/cicd/gha/shared-workload/*"])
-        if contains(["iamManageCicdRoles", "iamCreateCicdRole", "iamSetPermissionBoundaryOnCicdRoles"], s.sid)
-      ])
-      && length([
-        for s in data.aws_iam_policy_document.cicd_deploy_permissions["shared-workload"].statement : s
-        if contains(["iamManageCicdRoles", "iamCreateCicdRole", "iamSetPermissionBoundaryOnCicdRoles"], s.sid)
-      ]) == 3
-      && one([
-        for s in data.aws_iam_policy_document.cicd_deploy_permissions["shared-workload"].statement : toset(s.resources)
-        if s.sid == "iamManagePermissionBoundaryPolicies"
-        ]) == toset([
-        "arn:aws:iam::123456789012:policy/boundaries/omron-shared-deploy",
-        "arn:aws:iam::123456789012:policy/boundaries/omron-shared-read",
-        "arn:aws:iam::123456789012:policy/boundaries/omron-shared-service",
-        "arn:aws:iam::123456789012:policy/boundaries/omron-shared-users",
-      ])
-    )
-    error_message = "A guest's baseline deploy role manages no provider, the pipeline roles at its own path only, and its own class policies only, by exact ARN."
+    condition = length([
+      for s in data.aws_iam_policy_document.cicd_deploy_permissions["shared-workload"].statement : s.sid
+      if contains(["iamManageGithubOidcProvider", "iamManageCicdRoles", "iamCreateCicdRole", "iamSetPermissionBoundaryOnCicdRoles", "iamManagePermissionBoundaryPolicies"], s.sid)
+    ]) == 0
+    error_message = "A guest's baseline deploy role is granted no writes on the provider, the pipeline roles (its own path included) or the boundary policies."
   }
 
-  # Its boundary says the same, because the pipeline rewrites its own policy:
-  # the same statements as the owner's but the provider's, each narrowed.
+  # Its boundary says the same, because the pipeline could otherwise rewrite
+  # its own policy: the owner's statements but every IAM write.
   assert {
     condition = toset([for s in data.aws_iam_policy_document.baseline_boundary[0].statement : s.sid]) == toset([
       "iamRead",
       "iamCreateServiceLinkedRoles",
-      "manageCicdRoles",
-      "createAndBoundCicdRoles",
-      "manageBoundaryPolicies",
       "readApplyGithubAppKey",
       "decryptApplyGithubAppKey",
       "assumeStateAndProvisionerRoles",
@@ -3240,51 +3221,61 @@ run "a_guest_reaches_only_its_own_roles_and_boundaries" {
       "denyRemovingPeopleBoundaries",
       "denyAssumingAnyRoleButStateAndProvisioner",
     ])
-    error_message = "A guest's baseline boundary has no statement for the OIDC provider, and otherwise the owner's."
+    error_message = "A guest's baseline boundary has the owner's statements without the ones that allow IAM writes."
+  }
+
+  # Whatever a later statement is called: the boundary, which the pipeline
+  # can't change, allows no IAM action but these. A list of what is allowed, so
+  # a new write (or a wildcard such as iam:*) fails here without being named.
+  # An Allow with not_actions would allow everything it doesn't name.
+  assert {
+    condition = alltrue(flatten([
+      for s in data.aws_iam_policy_document.baseline_boundary[0].statement : concat(
+        [length(coalesce(s.not_actions, [])) == 0],
+        [
+          for action in coalesce(s.actions, []) : contains([
+            "iam:get*",
+            "iam:list*",
+            "iam:generateservicelastaccesseddetails",
+            "iam:generatecredentialreport",
+            "iam:simulatecustompolicy",
+            "iam:simulateprincipalpolicy",
+            "iam:createservicelinkedrole",
+            "secretsmanager:getsecretvalue",
+            "kms:decrypt",
+            "sts:assumerole",
+            "sts:tagsession",
+          ], lower(action))
+        ],
+      ) if s.effect == "Allow"
+    ]))
+    error_message = "A guest's baseline boundary allows reading IAM, service-linked roles, the apply App's key and the state hop, and nothing else: an IAM write there would let its pipeline reach the owner's roles."
   }
 
   assert {
     condition = (
-      alltrue([
-        for s in data.aws_iam_policy_document.baseline_boundary[0].statement :
-        toset(s.resources) == toset(["arn:aws:iam::123456789012:role/cicd/gha/shared-workload/*"])
-        if contains(["manageCicdRoles", "createAndBoundCicdRoles", "denyRemovingPipelineBoundaries"], s.sid)
-      ])
-      && one([
-        for s in data.aws_iam_policy_document.baseline_boundary[0].statement : toset(s.resources)
-        if s.sid == "manageBoundaryPolicies"
-        ]) == toset([
-        "arn:aws:iam::123456789012:policy/boundaries/omron-shared-deploy",
-        "arn:aws:iam::123456789012:policy/boundaries/omron-shared-read",
-        "arn:aws:iam::123456789012:policy/boundaries/omron-shared-service",
-        "arn:aws:iam::123456789012:policy/boundaries/omron-shared-users",
-      ])
-      && one([
+      one([
         for s in data.aws_iam_policy_document.baseline_boundary[0].statement : toset(s.resources)
         if s.sid == "denyChangingOwnBoundary"
       ]) == toset(["arn:aws:iam::123456789012:role/cicd/gha/shared-workload/shared-workload-deploy"])
+      && one([
+        for s in data.aws_iam_policy_document.baseline_boundary[0].statement : toset(s.resources)
+        if s.sid == "denyRemovingPipelineBoundaries"
+      ]) == toset(["arn:aws:iam::123456789012:role/cicd/gha/shared-workload/*"])
     )
-    error_message = "A guest's baseline boundary allows the pipeline roles at its own path only and its own class policies only, and its own-boundary deny names its role at that path."
+    error_message = "A guest's boundary denies name its roles at its own path."
   }
 
-  # Whatever a later statement is called: no Allow in either document reaches
-  # the base path's roles, every boundary policy, or the provider.
+  # The identity policy, whatever a later statement is called: no Allow names
+  # the owner's resources.
   assert {
     condition = alltrue(flatten([
-      for doc in [data.aws_iam_policy_document.cicd_deploy_permissions["shared-workload"], data.aws_iam_policy_document.baseline_boundary[0]] : [
-        for s in doc.statement : [
-          for r in coalesce(s.resources, []) :
-          !contains([
-            "arn:aws:iam::123456789012:role/cicd/gha/*",
-            "arn:aws:iam::123456789012:policy/boundaries/*",
-            "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com",
-            "arn:aws:iam::123456789012:role/people/*",
-            "arn:aws:iam::123456789012:policy/people/*",
-          ], r)
-        ] if s.effect == "Allow"
-      ]
+      for s in data.aws_iam_policy_document.cicd_deploy_permissions["shared-workload"].statement : [
+        for r in coalesce(s.resources, []) :
+        !can(regex("^arn:aws:iam::123456789012:(role/cicd/|policy/boundaries/|oidc-provider/|(role|policy)/people/)", r))
+      ] if s.effect == "Allow"
     ]))
-    error_message = "No Allow of a guest's baseline, in its policy or its boundary, names the owner's pipeline roles, every boundary policy, the provider or the roles people use."
+    error_message = "No Allow in a guest's baseline policy names a pipeline role, a boundary policy, the provider or the roles people use."
   }
 }
 
