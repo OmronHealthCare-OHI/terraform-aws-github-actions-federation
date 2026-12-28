@@ -160,7 +160,8 @@ variable "github_oidc_consumers" {
     instead, <repo>-<environment>-deploy, each trusting only its own
     Environment: one per stage, each with its own gate and its own audit
     trail. Not isolation: the roles share the repository's services and IAM
-    path in the same account.
+    path in the same account. denied_resources keeps one stage's role away
+    from another stage's resources.
 
     Both carry ohi:repository = <repo>: the session tag that
     shared-cicd-infrastructure's state role scopes writes by.
@@ -190,7 +191,14 @@ variable "github_oidc_consumers" {
                                 . _ -), each with its own deploy role. Per
                                 Environment, requires_approval (default true):
                                 whether the reviewer team must approve; main is
-                                the only deploying branch either way. Not for the
+                                the only deploying branch either way. And
+                                denied_resources (default none): ARNs, "*"
+                                allowed in the resource part, that this
+                                Environment's deploy role may do nothing with,
+                                such as production's for a test stage that
+                                deploys without an approval. It stops mistakes,
+                                not someone who merges code to get around it
+                                (github-oidc-role-deploy.tf). Not for the
                                 baseline or a manages_github repository, whose
                                 single deploy role the rest of this
                                 configuration names.
@@ -251,6 +259,7 @@ variable "github_oidc_consumers" {
     requires_approval = optional(bool)
     environments = optional(map(object({
       requires_approval = optional(bool, true)
+      denied_resources  = optional(list(string), [])
     })))
     workspaces               = optional(list(string), [])
     manages_account_baseline = optional(bool, false)
@@ -400,6 +409,22 @@ variable "github_oidc_consumers" {
       ]
     ]))
     error_message = "requires_approval at the repository level is for a single Environment. A repository with environments sets requires_approval per Environment: ${join(", ", sort(flatten([for account, consumers in var.github_oidc_consumers : [for repo, consumer in consumers : "${account}/${repo}" if consumer.environments != null && consumer.requires_approval != null]])))}."
+  }
+
+  # A malformed ARN denies nothing, without an error. A wildcard for the
+  # service or for the whole resource would deny the role its own stage too.
+  validation {
+    condition = alltrue(flatten([
+      for account, consumers in var.github_oidc_consumers : [
+        for repo, consumer in consumers : [
+          for environment, settings in(consumer.environments == null ? {} : consumer.environments) : [
+            for arn in settings.denied_resources :
+            can(regex("^arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:([0-9]{12})?:[^\\s]*[^*\\s][^\\s]*$", arn))
+          ]
+        ]
+      ]
+    ]))
+    error_message = "Every denied_resources entry must be an ARN (arn:aws:<service>:<region>:<account>:<resource>), with a wildcard only in part of the resource."
   }
 
   # The baseline repository's deploy role is the one that applies this

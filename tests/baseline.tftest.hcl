@@ -2006,6 +2006,84 @@ run "a_repository_with_environments_gets_a_deploy_role_per_stage" {
   }
 }
 
+# denied_resources: a Deny on every action, for that Environment's role only.
+run "a_stage_is_kept_from_the_resources_it_is_denied" {
+  command = plan
+
+  variables {
+    github_oidc_consumers = {
+      cicd = {
+        "shared-workload" = { manages_account_baseline = true, services = [], manages_github = true }
+        "stage-fixture" = {
+          services = ["s3", "apigateway"]
+          environments = {
+            test = {
+              requires_approval = false
+              denied_resources  = ["arn:aws:s3:::fixture-prd-*", "arn:aws:apigateway:eu-west-1::/restapis/abc123*"]
+            }
+            production = {}
+          }
+        }
+      }
+    }
+  }
+
+  override_data {
+    target = data.github_rest_api.oidc_subject["stage-fixture"]
+    values = {
+      code = 200
+      body = "{\"use_default\":true,\"use_immutable_subject\":true,\"sub_claim_prefix\":\"repo:OmronHealthCare-OHI@20930349/stage-fixture@1\"}"
+    }
+  }
+
+  assert {
+    condition = contains([
+      for s in data.aws_iam_policy_document.cicd_deploy_permissions["stage-fixture:test"].statement :
+      s.effect == "Deny" && s.actions == toset(["*"]) && s.resources == toset(["arn:aws:s3:::fixture-prd-*", "arn:aws:apigateway:eu-west-1::/restapis/abc123*"])
+      if s.sid == "denyConfiguredResources"
+    ], true)
+    error_message = "The test stage's deploy role is denied every action on its denied_resources."
+  }
+
+  assert {
+    condition = alltrue([
+      for unit in ["stage-fixture:production", "shared-workload"] :
+      !contains([for s in data.aws_iam_policy_document.cicd_deploy_permissions[unit].statement : s.sid], "denyConfiguredResources")
+    ])
+    error_message = "A role without denied_resources gets no such statement: neither the other stage's, nor another repository's."
+  }
+}
+
+run "a_denied_resource_that_is_not_an_arn_is_rejected" {
+  command = plan
+
+  variables {
+    github_oidc_consumers = {
+      cicd = {
+        "shared-workload" = { manages_account_baseline = true, services = [], manages_github = true }
+        "stage-fixture"   = { services = ["s3"], environments = { test = { denied_resources = ["fixture-prd-content"] } } }
+      }
+    }
+  }
+
+  expect_failures = [var.github_oidc_consumers]
+}
+
+run "a_denied_resource_that_covers_a_whole_service_is_rejected" {
+  command = plan
+
+  variables {
+    github_oidc_consumers = {
+      cicd = {
+        "shared-workload" = { manages_account_baseline = true, services = [], manages_github = true }
+        "stage-fixture"   = { services = ["s3"], environments = { test = { denied_resources = ["arn:aws:s3:::*"] } } }
+      }
+    }
+  }
+
+  expect_failures = [var.github_oidc_consumers]
+}
+
 run "environment_and_environments_together_are_rejected" {
   command = plan
 
