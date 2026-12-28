@@ -19,7 +19,11 @@
 # name for a single-Environment consumer, so existing roles keep their
 # addresses, and <repo>:<environment> for the others. The units share the
 # repository's services and IAM path: separate gates and audit trails, not
-# isolation within the account.
+# isolation within the account. An Environment's denied_resources takes named
+# resources away from its role, such as production's from a test stage that
+# deploys without an approval. That stops mistakes, not intent: the role still
+# creates roles under /services/<repo>/, which the deny doesn't follow, and
+# writes every stage's state through the shared state role.
 #
 # Permissions, per the reference's "repository as the integrity gate" stance:
 #   - the IAM read baseline and creating service-linked roles, for everyone;
@@ -89,6 +93,7 @@ locals {
           environment       = coalesce(consumer.environment, local.account_key)
           role_name         = "${repo}${local.stage_infix}-deploy"
           requires_approval = consumer.requires_approval == null ? true : consumer.requires_approval
+          denied_resources  = []
         }
       }
       : {
@@ -98,6 +103,7 @@ locals {
           environment       = environment
           role_name         = "${repo}${local.stage_infix}-${environment}-deploy"
           requires_approval = settings.requires_approval
+          denied_resources  = settings.denied_resources
         }
       }
     )
@@ -579,6 +585,19 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
       effect    = "Deny"
       actions   = local.iam_role_boundary_actions
       resources = ["*"]
+    }
+  }
+
+  # What the consumer keeps from this Environment's role: every action, so a
+  # service that joins services later is covered too.
+  dynamic "statement" {
+    for_each = length(each.value.denied_resources) > 0 ? [1] : []
+
+    content {
+      sid       = "denyConfiguredResources"
+      effect    = "Deny"
+      actions   = ["*"]
+      resources = each.value.denied_resources
     }
   }
 
