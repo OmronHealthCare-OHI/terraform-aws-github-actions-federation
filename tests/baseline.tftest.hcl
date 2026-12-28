@@ -2019,7 +2019,7 @@ run "a_stage_is_kept_from_the_resources_it_is_denied" {
           environments = {
             test = {
               requires_approval = false
-              denied_resources  = ["arn:aws:s3:::fixture-prd-*", "arn:aws:apigateway:eu-west-1::/restapis/abc123*"]
+              denied_resources  = ["arn:aws:s3:::fixture-prd-*", "arn:aws:apigateway:eu-west-1::/restapis/abc123*", "arn:aws:cloudwatch:eu-west-1:123456789012:alarm:Production CPU"]
             }
             production = {}
           }
@@ -2039,7 +2039,7 @@ run "a_stage_is_kept_from_the_resources_it_is_denied" {
   assert {
     condition = contains([
       for s in data.aws_iam_policy_document.cicd_deploy_permissions["stage-fixture:test"].statement :
-      s.effect == "Deny" && s.actions == toset(["*"]) && s.resources == toset(["arn:aws:s3:::fixture-prd-*", "arn:aws:apigateway:eu-west-1::/restapis/abc123*"])
+      s.effect == "Deny" && s.actions == toset(["*"]) && s.resources == toset(["arn:aws:s3:::fixture-prd-*", "arn:aws:apigateway:eu-west-1::/restapis/abc123*", "arn:aws:cloudwatch:eu-west-1:123456789012:alarm:Production CPU"])
       if s.sid == "denyConfiguredResources"
     ], true)
     error_message = "The test stage's deploy role is denied every action on its denied_resources."
@@ -2077,6 +2077,21 @@ run "a_denied_resource_that_covers_a_whole_service_is_rejected" {
       cicd = {
         "shared-workload" = { manages_account_baseline = true, services = [], manages_github = true }
         "stage-fixture"   = { services = ["s3"], environments = { test = { denied_resources = ["arn:aws:s3:::*"] } } }
+      }
+    }
+  }
+
+  expect_failures = [var.github_oidc_consumers]
+}
+
+run "a_denied_resource_with_a_space_at_the_end_is_rejected" {
+  command = plan
+
+  variables {
+    github_oidc_consumers = {
+      cicd = {
+        "shared-workload" = { manages_account_baseline = true, services = [], manages_github = true }
+        "stage-fixture"   = { services = ["s3"], environments = { test = { denied_resources = ["arn:aws:s3:::fixture-prd-content "] } } }
       }
     }
   }
