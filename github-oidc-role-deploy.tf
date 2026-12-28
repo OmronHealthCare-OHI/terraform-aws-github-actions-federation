@@ -39,9 +39,11 @@
 # roles is its job. Its gate is the Environment's reviewers, or, where its
 # consumer sets requires_approval = false, the review that merges into main.
 # In an account another repository owns (account_ownership guest, the
-# management account), it manages only its own: the roles one level deeper,
-# at /cicd/gha/<baseline repository>/, and its own class policies, never the
-# provider, the owner's roles and boundaries, or the roles people use.
+# management account), it manages none of these: not the provider, no pipeline
+# role, its own included, no boundary policy and no role people use. Its
+# boundary allows no IAM write except creating service-linked roles. An
+# account admin's recorded local apply does the rest
+# (permission-boundaries.tf, "What the boundary is for").
 #
 # /people/ holds the roles people assume (an IAM user with MFA, or later
 # Identity Center), defined by the account baseline: a read-only role for
@@ -191,9 +193,9 @@ locals {
 
   # The pipeline roles' IAM path. A guest's (account_ownership) is one level
   # deeper, under the baseline repository's name: the account's owner keeps
-  # its own pipeline roles at the base path, and the baseline's grants below
-  # reach this level only. IAM role names are unique per account whatever the
-  # path, so a guest can't create a role named like one of the owner's either.
+  # its own pipeline roles at the base path. IAM role names are unique per
+  # account whatever the path, so a guest can't have a role named like one of
+  # the owner's either.
   cicd_roles_iam_path = (
     var.account_ownership == "guest"
     ? "/${var.cicd_roles_path}/${var.github_oidc_path}/${local.baseline_repository}/"
@@ -201,24 +203,15 @@ locals {
   )
   cicd_roles_arn = "${local.account_arn_prefix}:role${local.cicd_roles_iam_path}*"
 
-  # What the baseline's deploy role, and its boundary, may manage besides the
-  # pipeline roles. As the owner or a sibling: the OIDC provider and every
-  # policy at /boundaries/. As a guest: no provider (the owner's), and only
-  # this configuration's own class policies, by exact ARN. Not a path: the
-  # classes keep the account-wide /boundaries/ every class's deny covers, the
-  # set of classes is fixed, and the owner's boundaries live there too. The
-  # baseline's own boundary is not among them: it is an account admin's.
-  baseline_manages_github_oidc_provider = var.account_ownership != "guest"
-  baseline_boundary_policy_arns = (
-    var.account_ownership == "guest"
-    ? sort([for class, boundary in module.permission_boundary : "${local.account_arn_prefix}:policy${boundary.policy_path}${boundary.policy_name}"])
-    : [local.boundary_policies_arn]
-  )
-
-  # The roles people use belong to the account's owner: a guest's baseline
-  # manages none of them (it is still denied assuming them, like every
-  # pipeline role).
-  baseline_manages_people_roles = var.account_ownership != "guest"
+  # Whether the baseline's deploy role, and its boundary, may write IAM: the
+  # OIDC provider, the pipeline roles, every policy at /boundaries/ and the
+  # roles people use. As the owner or a sibling: yes, its job. As a guest: none
+  # of it. Its own path would not be a limit: a pipeline role it creates or
+  # changes there carries the deploy class, whose ceiling is the consumers' and
+  # so allows IAM writes on any role in the account, the owner's included. Nor
+  # would its own class policies: widening one lifts the ceiling of every role
+  # that carries it.
+  baseline_writes_iam = var.account_ownership != "guest"
 }
 
 # ---------------------------------------------------------------------------
@@ -403,11 +396,11 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
 
   # The baseline repository only: the GitHub OIDC provider, the pipeline roles
   # at /cicd/gha/ and the permission-boundary policies at /boundaries/ are the
-  # resources this configuration manages, and nobody else's. As a guest, only
-  # its own: the roles at its own path, its own class policies, and no
-  # provider (cicd_roles_arn, baseline_boundary_policy_arns).
+  # resources this configuration manages, and nobody else's. Not as a guest,
+  # here and in the statements up to denyAssumingPeopleRoles
+  # (baseline_writes_iam).
   dynamic "statement" {
-    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_manages_github_oidc_provider ? [1] : []
+    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_writes_iam ? [1] : []
 
     content {
       sid       = "iamManageGithubOidcProvider"
@@ -418,7 +411,7 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
   }
 
   dynamic "statement" {
-    for_each = local.consumers[each.value.repository].manages_account_baseline ? [1] : []
+    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_writes_iam ? [1] : []
 
     content {
       sid       = "iamManageCicdRoles"
@@ -432,7 +425,7 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
   # class. Not by the baseline's own boundary: that role is created and
   # bounded by an account admin.
   dynamic "statement" {
-    for_each = local.consumers[each.value.repository].manages_account_baseline ? [1] : []
+    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_writes_iam ? [1] : []
 
     content {
       sid       = "iamCreateCicdRole"
@@ -456,13 +449,13 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
   # deletes the permission-boundary policies, and attaches or replaces the
   # boundary on the roles it manages.
   dynamic "statement" {
-    for_each = local.consumers[each.value.repository].manages_account_baseline ? [1] : []
+    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_writes_iam ? [1] : []
 
     content {
       sid       = "iamManagePermissionBoundaryPolicies"
       effect    = "Allow"
       actions   = local.iam_policy_write_actions
-      resources = local.baseline_boundary_policy_arns
+      resources = [local.boundary_policies_arn]
     }
   }
 
@@ -475,7 +468,7 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
   # attached. So turning the boundaries off again is an account admin's
   # recorded local apply.
   dynamic "statement" {
-    for_each = local.consumers[each.value.repository].manages_account_baseline ? [1] : []
+    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_writes_iam ? [1] : []
 
     content {
       sid       = "iamSetPermissionBoundaryOnCicdRoles"
@@ -499,7 +492,7 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
   # /people/, and their managed policies. Not iam:PassRole, and no instance profiles: a person's
   # role is never a service's.
   dynamic "statement" {
-    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_manages_people_roles ? [1] : []
+    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_writes_iam ? [1] : []
 
     content {
       sid       = "iamManagePeopleRoles"
@@ -510,7 +503,7 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
   }
 
   dynamic "statement" {
-    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_manages_people_roles ? [1] : []
+    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_writes_iam ? [1] : []
 
     content {
       sid       = "iamManagePeoplePolicies"
@@ -525,7 +518,7 @@ data "aws_iam_policy_document" "cicd_deploy_permissions" {
   # it is granted to no pipeline role, and the baseline's own boundary denies
   # it on /people/ (denyRemovingPeopleBoundaries).
   dynamic "statement" {
-    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_manages_people_roles ? [1] : []
+    for_each = local.consumers[each.value.repository].manages_account_baseline && local.baseline_writes_iam ? [1] : []
 
     content {
       sid       = "iamCreateAndBoundPeopleRoles"

@@ -50,11 +50,13 @@ variable "account_ownership" {
     classes (named <namespace>-<application>-<class>, which must not be the
     owner's names) and the baseline's own. Its pipeline roles sit one level
     deeper, at /<cicd_roles_path>/<github_oidc_path>/<baseline repository>/,
-    and the baseline repository's deploy role, and its boundary, reach only
-    that path and this configuration's own class policies, never the provider.
-    So the pipeline can't change the owner's pipeline roles, their trust, the
-    owner's boundaries, the provider or the roles people use at /people/: the
-    owner's identity stays the owner's. One workspace per account: a guest has no siblings.
+    and the baseline repository's deploy role manages none of them: its
+    boundary allows no IAM write except creating service-linked roles. So the
+    pipeline can't reach the owner's pipeline roles, their trust, the owner's
+    boundaries, the provider or the roles people use at /people/: the owner's
+    identity stays the owner's. An account admin applies every IAM change of a
+    guest, such as a new consumer or a consumer's new service, as a recorded
+    local apply. One workspace per account: a guest has no siblings.
   EOT
   type        = string
   default     = "owner"
@@ -204,10 +206,10 @@ variable "github_oidc_consumers" {
                                 whose deploy role applies this configuration.
                                 Its deploy role may also manage the OIDC provider,
                                 the /cicd/gha/ roles, the roles people use at
-                                /people/ (users class only, not as a
-                                guest) and the
-                                permission-boundary policies at /boundaries/,
-                                which every other
+                                /people/ (users class only) and the
+                                permission-boundary policies at /boundaries/
+                                (none of them as a guest,
+                                account_ownership), which every other
                                 repository is explicitly denied, and it is not
                                 denied changing itself (github-oidc-role-deploy.tf).
       manages_github            The repository's Terraform manages GitHub itself

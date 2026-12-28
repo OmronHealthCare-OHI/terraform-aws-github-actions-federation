@@ -27,8 +27,8 @@
 # its own roles, and reads the policies by name, which fails its plan until the
 # owner has applied. A guest, in an account another repository owns, creates
 # its own, under its own label's names: the owner's boundaries are no class of
-# its, and it may change only these (github-oidc-role-deploy.tf,
-# baseline_boundary_policy_arns).
+# its. Its pipeline changes neither: they are applied by an account admin
+# (github-oidc-role-deploy.tf, baseline_writes_iam).
 
 module "permission_boundary" {
   source   = "./modules/iam-policy-permission-boundary"
@@ -249,14 +249,18 @@ resource "terraform_data" "stage_baseline_prefix" {
 # review that merges into main, and who may publish a release: meant for test
 # stages, never an account that holds production.
 #
-# A guest is the exception to that last point, for the account owner's
-# identity. In an account another repository owns (account_ownership guest,
-# the management account), the Allows name only the guest's own path and
-# class policies, and the provider not at all, so neither its identity policy,
-# which it can rewrite, nor this boundary, which it can't, reaches the owner's
-# pipeline roles, their trust, the owner's boundaries, the provider or the roles
-# people use at /people/. There
-# this boundary holds against a hostile apply too, not only mistakes.
+# A guest is the exception. In an account another repository owns
+# (account_ownership guest, the management account), admin-equivalent would
+# mean control over the owner's identity, so role and trust provisioning is
+# taken away: this boundary allows no IAM write but creating service-linked
+# roles. Naming only the guest's own path was not enough (3.0.1 and older): the
+# pipeline could create a second role there, carrying the deploy class, federate
+# into it, and from there write the trust of the owner's pipeline roles, because
+# a class is a ceiling on every resource. So a new consumer, a change to a
+# pipeline role or a class change is an account admin's recorded local apply
+# there, like the first apply. This boundary then holds against a hostile apply
+# too, as long as the baseline repository lists no services: their <svc>:* is
+# on every resource in the account.
 
 data "aws_iam_policy_document" "baseline_boundary" {
   # Rendered by a sibling too, to compare with the owner's
@@ -303,7 +307,7 @@ data "aws_iam_policy_document" "baseline_boundary" {
 
   # Not as a guest: the provider is the account owner's.
   dynamic "statement" {
-    for_each = local.baseline_manages_github_oidc_provider ? [1] : []
+    for_each = local.baseline_writes_iam ? [1] : []
 
     content {
       sid       = "manageGithubOidcProvider"
@@ -313,11 +317,15 @@ data "aws_iam_policy_document" "baseline_boundary" {
     }
   }
 
-  statement {
-    sid       = "manageCicdRoles"
-    effect    = "Allow"
-    actions   = local.iam_role_write_actions
-    resources = [local.cicd_roles_arn]
+  dynamic "statement" {
+    for_each = local.baseline_writes_iam ? [1] : []
+
+    content {
+      sid       = "manageCicdRoles"
+      effect    = "Allow"
+      actions   = local.iam_role_write_actions
+      resources = [local.cicd_roles_arn]
+    }
   }
 
   # Creating a pipeline role, or replacing its boundary, only with the deploy
@@ -325,16 +333,20 @@ data "aws_iam_policy_document" "baseline_boundary" {
   # iamCreateCicdRole and iamSetPermissionBoundaryOnCicdRoles, repeated here
   # because the pipeline rewrites its own inline policy. Without a boundary
   # given, the condition key is absent and CreateRole isn't allowed.
-  statement {
-    sid       = "createAndBoundCicdRoles"
-    effect    = "Allow"
-    actions   = ["iam:CreateRole", "iam:PutRolePermissionsBoundary"]
-    resources = [local.cicd_roles_arn]
+  dynamic "statement" {
+    for_each = local.baseline_writes_iam ? [1] : []
 
-    condition {
-      test     = "StringEquals"
-      variable = "iam:PermissionsBoundary"
-      values   = [local.class_boundary_arns["deploy"], local.class_boundary_arns["read"]]
+    content {
+      sid       = "createAndBoundCicdRoles"
+      effect    = "Allow"
+      actions   = ["iam:CreateRole", "iam:PutRolePermissionsBoundary"]
+      resources = [local.cicd_roles_arn]
+
+      condition {
+        test     = "StringEquals"
+        variable = "iam:PermissionsBoundary"
+        values   = [local.class_boundary_arns["deploy"], local.class_boundary_arns["read"]]
+      }
     }
   }
 
@@ -343,7 +355,7 @@ data "aws_iam_policy_document" "baseline_boundary" {
   # class, as the deploy role's own iamCreateAndBoundPeopleRoles says. Not as
   # a guest: the roles people use are the account owner's.
   dynamic "statement" {
-    for_each = local.baseline_manages_people_roles ? [1] : []
+    for_each = local.baseline_writes_iam ? [1] : []
 
     content {
       sid       = "managePeopleRoles"
@@ -354,7 +366,7 @@ data "aws_iam_policy_document" "baseline_boundary" {
   }
 
   dynamic "statement" {
-    for_each = local.baseline_manages_people_roles ? [1] : []
+    for_each = local.baseline_writes_iam ? [1] : []
 
     content {
       sid       = "managePeoplePolicies"
@@ -365,7 +377,7 @@ data "aws_iam_policy_document" "baseline_boundary" {
   }
 
   dynamic "statement" {
-    for_each = local.baseline_manages_people_roles ? [1] : []
+    for_each = local.baseline_writes_iam ? [1] : []
 
     content {
       sid       = "createAndBoundPeopleRoles"
@@ -381,11 +393,15 @@ data "aws_iam_policy_document" "baseline_boundary" {
     }
   }
 
-  statement {
-    sid       = "manageBoundaryPolicies"
-    effect    = "Allow"
-    actions   = local.iam_policy_write_actions
-    resources = local.baseline_boundary_policy_arns
+  dynamic "statement" {
+    for_each = local.baseline_writes_iam ? [1] : []
+
+    content {
+      sid       = "manageBoundaryPolicies"
+      effect    = "Allow"
+      actions   = local.iam_policy_write_actions
+      resources = [local.boundary_policies_arn]
+    }
   }
 
   dynamic "statement" {
