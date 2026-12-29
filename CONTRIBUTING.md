@@ -32,12 +32,16 @@ still break, so prefer exact pins until `1.0.0`.
 2. Merge to `main`. Release Drafter keeps a draft release updated with the next
    version and the notes.
 3. Publish the draft in the Releases tab. That creates the version tag, and the
-   moving `major` / `minor` / `latest` tags follow automatically.
+   moving `major` / `minor` / `latest` tags follow automatically. The version is
+   also published to our private Terraform registry. There it can never be
+   changed or removed, so to correct it, release a new one.
 
 A release runs the workflows of its own commit, not those on `main`. Before you
 release a fix branched from an older version, copy the whole `.github/workflows`
 folder from `main` if it differs. Otherwise GitHub can refuse to move the tags,
-or an outdated copy can take over tags that newer versions hold.
+or an outdated copy can take over tags that newer versions hold. A fix on 3.1.1 or
+older isn't published to the registry without it. There, also add the `CKV2_GHA_1`
+exception from `.checkov-config.yml` on `main`, or the validation fails.
 
 The notes and the version come from the shared base in
 [OmronHealthCare-OHI/.github](https://github.com/OmronHealthCare-OHI/.github#release-notes),
