@@ -1274,13 +1274,31 @@ run "every_read_role_is_denied_dynamodb_data_reads" {
 
 # A pull request can assume the read role, so no read role reads a Glue
 # connection, whose password GetConnection and GetConnections return in clear
-# text, whether or not glue is among its services.
+# text, whether or not glue is among its services. No consumer in the fixture
+# lists glue, so this run gives it to one and not to the other.
 run "every_read_role_is_denied_glue_connection_reads" {
   command = plan
 
+  variables {
+    github_oidc_consumers = {
+      cicd = {
+        "shared-workload" = {
+          manages_account_baseline = true
+          services                 = []
+          workspaces               = ["cicd"]
+          manages_github           = true
+        }
+        "shared-cicd-infrastructure" = {
+          services = ["glue", "s3"]
+        }
+      }
+    }
+  }
+
   assert {
     condition = (
-      length(local.consumers) > 0
+      contains(local.consumers["shared-cicd-infrastructure"].services, "glue")
+      && !contains(local.consumers["shared-workload"].services, "glue")
       && alltrue([
         for repo in keys(local.consumers) :
         length([
