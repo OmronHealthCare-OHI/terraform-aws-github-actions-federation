@@ -34,9 +34,10 @@ still break, so prefer exact pins until `1.0.0`.
 3. Publish the draft in the Releases tab. That creates the version tag, and the
    moving `major` / `minor` / `latest` tags follow automatically.
 
-A release runs the workflows of its own commit. A fix branched from `3.0.0` or
-older therefore needs `release.yml` and `promote-release.yml` from `main` first,
-or it takes over tags that newer versions hold.
+A release runs the workflows of its own commit, not those on `main`. Before you
+release a fix branched from an older version, copy the whole `.github/workflows`
+folder from `main` if it differs. Otherwise GitHub can refuse to move the tags,
+or an outdated copy can take over tags that newer versions hold.
 
 The notes and the version come from the shared base in
 [OmronHealthCare-OHI/.github](https://github.com/OmronHealthCare-OHI/.github#release-notes),
