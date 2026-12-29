@@ -33,7 +33,7 @@ provider "github" {
 
 # The caller owns the label. The module needs a namespace from it.
 module "label" {
-  source = "github.com/OmronHealthCare-OHI/terraform-null-label?ref=1.0.0"
+  source = "github.com/OmronHealthCare-OHI/terraform-null-label?ref=1.1"
 
   namespace   = "omron"
   application = "shared"
