@@ -14,7 +14,7 @@
 # in any account, and checks its audience.
 
 module "github_oidc_label" {
-  source = "github.com/OmronHealthCare-OHI/terraform-null-label?ref=1.0.0"
+  source = "github.com/OmronHealthCare-OHI/terraform-null-label?ref=1.1"
 
   context    = var.label_context
   attributes = ["github", "oidc"]
