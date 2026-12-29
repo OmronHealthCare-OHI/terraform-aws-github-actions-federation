@@ -1272,6 +1272,46 @@ run "every_read_role_is_denied_dynamodb_data_reads" {
   }
 }
 
+# A pull request can assume the read role, so no read role reads a Glue
+# connection, whose password GetConnection and GetConnections return in clear
+# text, whether or not glue is among its services. No consumer in the fixture
+# lists glue, so this run gives it to one and not to the other.
+run "every_read_role_is_denied_glue_connection_reads" {
+  command = plan
+
+  variables {
+    github_oidc_consumers = {
+      cicd = {
+        "shared-workload" = {
+          manages_account_baseline = true
+          services                 = []
+          workspaces               = ["cicd"]
+          manages_github           = true
+        }
+        "shared-cicd-infrastructure" = {
+          services = ["glue", "s3"]
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      contains(local.consumers["shared-cicd-infrastructure"].services, "glue")
+      && !contains(local.consumers["shared-workload"].services, "glue")
+      && alltrue([
+        for repo in keys(local.consumers) :
+        length([
+          for s in data.aws_iam_policy_document.cicd_read_permissions[repo].statement : s
+          if s.sid == "denyGlueConnectionReads" && s.effect == "Deny" && toset(s.resources) == toset(["*"])
+          && toset(s.actions) == toset(["glue:GetConnection", "glue:GetConnections"])
+        ]) == 1
+      ])
+    )
+    error_message = "Every read role, with glue in its services or not, is denied reading every Glue connection."
+  }
+}
+
 # CLF-145. A pull request can assume the read role, so no read role reads a
 # parameter's value or an object's contents outside what is its own: nothing
 # by default, plus AWS's public ones. The deny must leave the hop to the

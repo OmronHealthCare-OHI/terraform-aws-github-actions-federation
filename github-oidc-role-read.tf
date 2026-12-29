@@ -208,6 +208,24 @@ data "aws_iam_policy_document" "cicd_read_permissions" {
     resources = ["*"]
   }
 
+  # Likewise a Glue connection's password: glue:Get* above admits GetConnection
+  # and GetConnections, which return it in clear text unless the caller asks to
+  # hide it or the Data Catalog encrypts connection passwords. IAM has no
+  # condition key for either, so both reads are denied on every read role,
+  # whether or not it lists glue today. No other Glue read a plan needs goes
+  # through them. Managing connections (aws_glue_connection) would need
+  # GetConnection: then lift it for that repository only, the way the plan
+  # App's key is lifted above.
+  statement {
+    sid    = "denyGlueConnectionReads"
+    effect = "Deny"
+    actions = [
+      "glue:GetConnection",
+      "glue:GetConnections",
+    ]
+    resources = ["*"]
+  }
+
   # Likewise a parameter's value and an object's contents: ssm:Get* and s3:Get*
   # above admit GetParameter (decrypting SecureStrings, whichever key encrypts
   # them) and GetObject, on every parameter and object in the account. IAM
