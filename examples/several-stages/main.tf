@@ -45,7 +45,7 @@ provider "github" {
 # permission-boundary classes are named from it (omron-connect-<class>), and
 # the qa workspace looks up the policies the dev owner created by that name.
 module "label" {
-  source = "github.com/OmronHealthCare-OHI/terraform-null-label?ref=1.0.0"
+  source = "github.com/OmronHealthCare-OHI/terraform-null-label?ref=1.1"
 
   namespace   = "omron"
   application = "connect"
