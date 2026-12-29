@@ -27,7 +27,7 @@ the account (`allowed_account_ids` pinned to it), `github` on
 
 ```hcl
 module "github_actions_federation" {
-  source = "github.com/OmronHealthCare-OHI/terraform-aws-github-actions-federation?ref=1.0.0"
+  source = "github.com/OmronHealthCare-OHI/terraform-aws-github-actions-federation?ref=3.1.2"
 
   account_key   = "cicd"                                        # a key of github_oidc_consumers
   account_id    = data.aws_caller_identity.current.account_id
@@ -40,6 +40,16 @@ module "github_actions_federation" {
   # state roles, bucket, workspace provisioner, GitHub App keys: see Inputs
 }
 ```
+
+From 3.1.2 on, every release is also published to our private Terraform registry:
+
+```hcl
+source  = "registry.connectstudios.com/omron/github-actions-federation/aws"
+version = "~> 3.1.2"
+```
+
+`terraform init` then needs a login to the registry:
+[on your own machine or in GitHub Actions](https://github.com/OmronHealthCare-OHI/terraform-credentials-registry#readme).
 
 **`permission_boundaries` is required**, with at least the deploy, read,
 service and users classes. Without them the consumers' roles, and the roles
