@@ -60,10 +60,15 @@ A deploy job needs `permissions: id-token: write` and `contents: read`, and must
 | `denied_resources` | Per Environment: ARNs that its deploy role may not touch, such as production's. It stops mistakes, not somebody who wants to get around it. |
 | `workspaces` | Terraform workspaces, except `default`. Each one's empty state is created here. |
 | `reviewer_team` | Another team than the default for approvals. The slug, not the name. |
-| `plan_parameter_paths` | SSM parameters whose value a plan may read: `/orders/*`. |
+| `plan_parameter_paths` | SSM parameters whose value a plan may read: `/orders/*`. Not for paths with secrets, see below. |
 | `plan_object_buckets` | Buckets whose objects a plan may read. |
-| `manages_github` | Only for a repository whose Terraform manages GitHub itself. |
+| `manages_github` | Only for a repository whose Terraform manages GitHub itself. Its plans can read the key of the GitHub App for plans. |
 | `manages_account_baseline` | Exactly one repository per account: the one with this module in it. |
+
+**A plan runs for every pull request, before anybody has reviewed it.** So whoever can push
+a branch can read everything that the plan role can read. It can't read values from
+Secrets Manager, except that one App key with `manages_github`. It can read every
+parameter and object that you declare here, also a `SecureString`.
 
 ### Roles that the repository creates
 
@@ -155,7 +160,8 @@ GitHub) and `github_app_installation_repositories`.
 | The login finds no credentials, or no `ACTIONS_ID_TOKEN_REQUEST_URL` | The job misses `permissions: id-token: write`. |
 | `AccessDenied` on a service | It isn't in `services`. |
 | `AccessDenied` on `iam:CreateRole` | The path or the boundary is missing on the role. |
-| `AccessDenied` in a plan on a parameter or an object | `plan_parameter_paths` or `plan_object_buckets`. A plan can never read secrets. |
+| `AccessDenied` in a plan on a parameter or an object | Declare it in `plan_parameter_paths` or `plan_object_buckets`, unless it holds a secret. |
+| `AccessDenied` in a plan on `secretsmanager:GetSecretValue` | That's on purpose. Let the plan use the secret's ARN, not its value. |
 | The classes "don't cover every consumer's service" | Add the service in `aws-organization` first, and release that. |
 | GitHub answered 404 for a repository's OIDC subject | The repository doesn't exist, or the GitHub App isn't installed on it. |
 | `workspace select` fails in the first plan | The workspace isn't in `workspaces`, or that apply hasn't run yet. |
@@ -166,12 +172,14 @@ GitHub) and `github_app_installation_repositories`.
 1. **A service that the repository doesn't need.** Each one is `<service>:*` on the whole
    account.
 2. **`requires_approval = false` for production.** Then whoever can merge can deploy.
-3. **Stages in one account, treated as separated.** Their deploy roles have the same
+3. **A path or bucket with secrets in `plan_parameter_paths` or `plan_object_buckets`.**
+   Every pull request can then read them.
+4. **Stages in one account, treated as separated.** Their deploy roles have the same
    rights. Real separation takes an account per stage.
-4. **A repository or an Environment that gets another name.** Its Environments, and the
+5. **A repository or an Environment that gets another name.** Its Environments, and the
    roles named after it, are replaced. Pipelines fail until they use the new ones.
-5. **An account key that gets another name.** That also changes the name of
+6. **An account key that gets another name.** That also changes the name of
    `<ACCOUNT>_READ_ROLE_ARN` in every repository.
-6. **A workspace or repository that is removed.** The state stays: delete it separately.
-7. **`environment` and `environments` together,** or `requires_approval` next to
+7. **A workspace or repository that is removed.** The state stays: delete it separately.
+8. **`environment` and `environments` together,** or `requires_approval` next to
    `environments`. Both fail at plan.
